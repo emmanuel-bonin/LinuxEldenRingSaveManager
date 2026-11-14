@@ -12,10 +12,6 @@ static gboolean pending_first_run;
 static void refresh_list(void);
 static void show_config_dialog(gboolean first_run);
 
-/* -------------------------------------------------------------------- css */
-
-/* Opacity-based dimming rather than fixed colors, so this stays readable in
- * both light and dark themes. */
 static const char *CSS =
     "row.save-row { padding: 10px 14px; }\n"
     ".save-name { font-weight: bold; font-size: 1.1em; }\n"
@@ -37,7 +33,9 @@ static void load_css(void)
     g_object_unref(provider);
 }
 
-/* ---------------------------------------------------------------- dialogs */
+/*
+** dialogs
+*/
 
 static void show_message(const char *message, const char *detail)
 {
@@ -53,8 +51,6 @@ static void show_error(const char *message, GError *error)
     show_message(message, error != NULL ? error->message : NULL);
 }
 
-/* Asks message/detail with a Cancel button plus the given choices. Button
- * index 0 is always Cancel. */
 static void ask(const char *message, const char *detail, const char **choices,
                 GAsyncReadyCallback callback, gpointer data)
 {
@@ -73,21 +69,21 @@ static void ask(const char *message, const char *detail, const char **choices,
     g_object_unref(dialog);
 }
 
-/* Which button the user picked; 0 for Cancel or a dismissed dialog. */
 static int ask_choice(GObject *source, GAsyncResult *result)
 {
     GError *error = NULL;
     int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result,
                                                 &error);
     if (error != NULL) {
-        /* Dismissed with Escape or the window manager. */
         g_clear_error(&error);
         return 0;
     }
     return choice;
 }
 
-/* ------------------------------------------------------------- list model */
+/*
+** list model
+*/
 
 static const char *selected_slot(void)
 {
@@ -165,8 +161,6 @@ static void refresh_list(void)
     char **slots = config_slot_dirs();
     int shown = 0;
     for (int i = 0; slots[i] != NULL; i++) {
-        /* A slot whose directory is gone (moved or deleted outside the app)
-         * cannot be loaded, so don't offer it. */
         if (!saves_slot_exists(slots[i]))
             continue;
 
@@ -184,7 +178,9 @@ static void refresh_list(void)
     update_button_state();
 }
 
-/* -------------------------------------------------------------- new save */
+/*
+** new save
+*/
 
 typedef struct {
     GtkWindow *dialog;
@@ -199,7 +195,6 @@ static void on_new_save_confirm(GtkWidget *source, gpointer data)
     const char *raw = gtk_editable_get_text(GTK_EDITABLE(ui->entry));
     char *name = g_strstrip(g_strdup(raw));
     if (*name == '\0') {
-        /* Keep the dialog open until there is something to name the save. */
         g_free(name);
         gtk_widget_grab_focus(GTK_WIDGET(ui->entry));
         return;
@@ -278,7 +273,9 @@ static void on_new_save_clicked(GtkWidget *source, gpointer data)
     gtk_widget_grab_focus(entry);
 }
 
-/* ------------------------------------------------------------ load/delete */
+/*
+** load/delete
+*/
 
 static void on_load_response(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -371,7 +368,9 @@ static void on_selection_changed(GtkListBox *box, GtkListBoxRow *row, gpointer d
     update_button_state();
 }
 
-/* ------------------------------------------------ first run / settings UI */
+/*
+** first run / settings UI
+*/
 
 typedef struct {
     GtkWindow *dialog;
@@ -382,7 +381,9 @@ typedef struct {
     gboolean first_run;
 } ConfigDialog;
 
-/* Pending data-directory change, carried across the migration prompt. */
+/*
+** Pending data-directory change, carried across the migration prompt.
+*/
 typedef struct {
     char *new_data_dir;
     char *old_saves_dir;
@@ -403,7 +404,9 @@ static void set_hint(GtkWidget *hint, const char *text, const char *css_class)
     gtk_widget_add_css_class(hint, css_class);
 }
 
-/* Live feedback on the game path, and the gate on the Save button. */
+/*
+** Live feedback on the game path, and the gate on the Save button.
+*/
 static void validate_game_path(ConfigDialog *ui)
 {
     char *path = entry_text(ui->game_entry);
@@ -469,7 +472,6 @@ static void on_browse_clicked(GtkWidget *source, gpointer data)
     g_object_unref(dialog);
 }
 
-/* Label + (entry, Browse) + hint, as one block. */
 static GtkWidget *make_path_field(const char *title, const char *value,
                                   GtkEntry **out_entry, GtkWidget **out_hint)
 {
@@ -507,7 +509,6 @@ static GtkWidget *make_path_field(const char *title, const char *value,
     return box;
 }
 
-/* Writes the new data dir, optionally carrying existing saves across. */
 static void apply_data_dir(const char *new_data_dir, const char *old_saves_dir,
                            gboolean move)
 {
@@ -526,7 +527,6 @@ static void apply_data_dir(const char *new_data_dir, const char *old_saves_dir,
     refresh_list();
 }
 
-/* Persists everything except the data-dir change. */
 static void commit_config(void)
 {
     GError *error = NULL;
@@ -566,7 +566,6 @@ static void on_config_save(GtkWidget *source, gpointer data)
 
     char *game = entry_text(ui->game_entry);
     if (!g_file_test(game, G_FILE_TEST_IS_DIR)) {
-        /* Keep the dialog open; the hint already says what is wrong. */
         validate_game_path(ui);
         gtk_widget_grab_focus(GTK_WIDGET(ui->game_entry));
         g_free(game);
@@ -625,7 +624,6 @@ static void on_config_cancel(GtkWidget *source, gpointer data)
 
     gtk_window_destroy(ui->dialog);
 
-    /* Without a game path there is nothing the app can do, so back out. */
     if (first_run)
         gtk_window_destroy(window);
 }
@@ -716,14 +714,15 @@ static void show_config_dialog(gboolean first_run)
     g_signal_connect(ui->save_button, "clicked", G_CALLBACK(on_config_save), ui);
     gtk_box_append(GTK_BOX(buttons), ui->save_button);
 
-    /* Also sets the hint and the Continue/Save sensitivity. */
     validate_game_path(ui);
     g_free(game_value);
 
     gtk_window_present(GTK_WINDOW(dialog));
 }
 
-/* ---------------------------------------------------------------- actions */
+/*
+** actions
+*/
 
 static void action_settings(GSimpleAction *action, GVariant *param, gpointer data)
 {
@@ -740,11 +739,10 @@ static void action_quit(GSimpleAction *action, GVariant *param, gpointer data)
     g_application_quit(G_APPLICATION(data));
 }
 
-/* -------------------------------------------------------------------- app */
+/*
+** app
+*/
 
-/* A plain menu bar rather than a header bar with a hamburger: no client-side
- * decorations, so the window manager draws its own titlebar and the app looks
- * like the rest of the desktop. */
 static GtkWidget *build_menu_bar(void)
 {
     GMenu *bar = g_menu_new();
@@ -802,7 +800,6 @@ static void activate(GtkApplication *app, gpointer data)
     list = GTK_LIST_BOX(list_widget);
     gtk_list_box_set_selection_mode(list, GTK_SELECTION_SINGLE);
     gtk_list_box_set_show_separators(list, TRUE);
-    /* Single click selects (so Delete can target a row); double click loads. */
     gtk_list_box_set_activate_on_single_click(list, FALSE);
     g_signal_connect(list_widget, "row-activated", G_CALLBACK(on_row_activated), NULL);
     g_signal_connect(list_widget, "row-selected", G_CALLBACK(on_selection_changed), NULL);
