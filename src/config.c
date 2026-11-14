@@ -23,6 +23,7 @@ static char *config_path;
 static char *default_data_dir;
 static char *data_dir;
 static char *saves_dir;
+static char *backup_dir;
 static char *game_dir;
 
 static int cmp_str(gconstpointer a, gconstpointer b)
@@ -34,8 +35,10 @@ static void set_data_dir_internal(const char *path)
 {
     g_free(data_dir);
     g_free(saves_dir);
+    g_free(backup_dir);
     data_dir = g_strdup(path);
     saves_dir = g_build_filename(data_dir, "saves", NULL);
+    backup_dir = g_build_filename(data_dir, "backup", NULL);
 }
 
 gboolean config_init(gboolean *first_run, GError **error)
@@ -103,6 +106,7 @@ const char *config_config_path(void)     { return config_path; }
 const char *config_game_save_dir(void)   { return game_dir; }
 const char *config_data_dir(void)        { return data_dir; }
 const char *config_saves_dir(void)       { return saves_dir; }
+const char *config_backup_dir(void)      { return backup_dir; }
 const char *config_default_data_dir(void) { return default_data_dir; }
 
 void config_set_game_save_dir(const char *path)

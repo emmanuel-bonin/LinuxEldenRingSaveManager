@@ -10,6 +10,13 @@ gboolean saves_create(const char *display_name, GError **error);
 /* Copies the slot's files back over the live game save. Destructive. */
 gboolean saves_load(const char *dir, GError **error);
 
+/* Copies the live game save into the backup directory, which no other
+ * operation ever writes to or deletes. Overwrites an existing backup. */
+gboolean saves_backup_current(GError **error);
+
+/* TRUE when the backup directory already holds a save file. */
+gboolean saves_backup_exists(void);
+
 /* Removes the slot directory and its config entry. */
 gboolean saves_delete(const char *dir, GError **error);
 

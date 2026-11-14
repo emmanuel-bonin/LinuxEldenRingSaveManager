@@ -146,11 +146,13 @@ shown in the list.
 
 ## Source layout
 
+Sources live in `src/`, their headers in `headers/`.
+
 | File | Contents |
 | --- | --- |
-| `main.c` | GTK UI: window, list, dialogs, menu actions |
-| `config.c` / `config.h` | `config.ini` handling, path resolution, Steam detection, snapshot registry |
-| `saves.c` / `saves.h` | the filesystem work: copy, move, delete |
+| `src/main.c` | GTK UI: window, list, dialogs, menu actions |
+| `src/config.c` / `headers/config.h` | `config.ini` handling, path resolution, Steam detection, snapshot registry |
+| `src/saves.c` / `headers/saves.h` | the filesystem work: copy, move, delete |
 | `install.sh` | dependency check, build and install, for `curl … \| sh` |
 
 The UI uses a plain menu bar rather than a header bar, so your window manager

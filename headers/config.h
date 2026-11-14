@@ -21,10 +21,12 @@ const char *config_config_path(void);
 const char *config_game_save_dir(void);
 void config_set_game_save_dir(const char *path);
 
-/* Configurable directory holding saves/. config_saves_dir() is derived from it
- * and is recomputed by config_set_data_dir(). */
+/* Configurable directory holding saves/ and backup/. config_saves_dir() and
+ * config_backup_dir() are derived from it and are recomputed by
+ * config_set_data_dir(). */
 const char *config_data_dir(void);
 const char *config_saves_dir(void);
+const char *config_backup_dir(void);
 void config_set_data_dir(const char *path);
 
 /* Default data directory (same as the config directory). */

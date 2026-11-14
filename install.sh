@@ -190,7 +190,7 @@ ok "gcc, make, pkg-config and GTK $gtk_version are present"
 
 # ------------------------------------------------------------------- source
 
-if [ -f Makefile ] && [ -f main.c ] && [ -f config.c ] && [ -f saves.c ]; then
+if [ -f Makefile ] && [ -f src/main.c ] && [ -f src/config.c ] && [ -f src/saves.c ]; then
     srcdir=$PWD
     info "Building from the sources in $srcdir"
 else

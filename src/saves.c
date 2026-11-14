@@ -137,6 +137,24 @@ gboolean saves_load(const char *dir, GError **error)
     return ok;
 }
 
+gboolean saves_backup_current(GError **error)
+{
+    const char *backup_dir = config_backup_dir();
+
+    if (g_mkdir_with_parents(backup_dir, 0755) != 0) {
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                    "Could not create %s: %s", backup_dir, g_strerror(errno));
+        return FALSE;
+    }
+
+    return copy_save_pair(config_game_save_dir(), backup_dir, error);
+}
+
+gboolean saves_backup_exists(void)
+{
+    return saves_dir_has_save_files(config_backup_dir());
+}
+
 gboolean saves_delete(const char *dir, GError **error)
 {
     char *slot_dir = g_build_filename(config_saves_dir(), dir, NULL);

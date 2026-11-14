@@ -380,6 +380,49 @@ static void on_delete_clicked(GtkWidget *source, gpointer data)
     g_free(label);
 }
 
+/*
+** backup of the live game save
+*/
+
+static void on_backup_response(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)data;
+
+    if (ask_choice(source, result) != 1)
+        return;
+
+    GError *error = NULL;
+    if (saves_backup_current(&error)) {
+        show_message("Your current game save has been backed up.",
+                     config_backup_dir());
+    } else {
+        show_error("Could not back up the current game save.", error);
+        g_clear_error(&error);
+    }
+}
+
+/* Offered at startup for as long as no backup exists: until there is one, the
+ * live save is a single mistaken Load away from being overwritten. */
+static void prompt_backup_if_missing(void)
+{
+    if (config_game_save_dir() == NULL || saves_backup_exists())
+        return;
+    if (!g_file_test(config_game_save_dir(), G_FILE_TEST_IS_DIR))
+        return;
+
+    const char *choices[] = { "Back Up Now", NULL };
+    char *detail = g_strdup_printf(
+        "Loading a save overwrites the files Elden Ring is using. This keeps a "
+        "one-off copy of what is there right now in %s, which the manager "
+        "never writes to again.",
+        config_backup_dir());
+
+    ask("Back up your current game save first?", detail, choices,
+        on_backup_response, NULL);
+
+    g_free(detail);
+}
+
 static void on_selection_changed(GtkListBox *box, GtkListBoxRow *row, gpointer data)
 {
     (void)box;
@@ -606,6 +649,7 @@ static void on_config_save(GtkWidget *source, gpointer data)
     gboolean data_changed =
         new_data != NULL && g_strcmp0(new_data, config_data_dir()) != 0;
     char *old_saves = g_strdup(config_saves_dir());
+    gboolean was_first_run = ui->first_run;
 
     gtk_window_destroy(ui->dialog);
 
@@ -634,6 +678,12 @@ static void on_config_save(GtkWidget *source, gpointer data)
 
     g_free(new_data);
     g_free(old_saves);
+
+    /* Only reachable through the !data_changed branch above (the first run has
+     * no data-dir field), so the welcome dialog is closed and nothing else is
+     * waiting for an answer. */
+    if (was_first_run)
+        prompt_backup_if_missing();
 }
 
 static void on_config_cancel(GtkWidget *source, gpointer data)
@@ -863,6 +913,8 @@ static void activate(GtkApplication *app, gpointer data)
             config_game_save_dir());
         show_message("Elden Ring save folder not found.", detail);
         g_free(detail);
+    } else {
+        prompt_backup_if_missing();
     }
 }
 
