@@ -5,8 +5,11 @@
 
 static GtkWindow *window;
 static GtkListBox *list;
+static GtkWidget *new_button;
 static GtkWidget *load_button;
 static GtkWidget *delete_button;
+static GtkWidget *load_spinner;
+static gboolean loading;
 static gboolean pending_first_run;
 
 static void refresh_list(void);
@@ -130,8 +133,10 @@ static GtkWidget *create_row(const char *dir, const char *label)
 static void update_button_state(void)
 {
     gboolean has_selection = selected_slot() != NULL;
-    gtk_widget_set_sensitive(load_button, has_selection);
-    gtk_widget_set_sensitive(delete_button, has_selection);
+    gtk_widget_set_sensitive(load_button, has_selection && !loading);
+    gtk_widget_set_sensitive(delete_button, has_selection && !loading);
+    /* New Save reads the game save folder a running load is writing to. */
+    gtk_widget_set_sensitive(new_button, !loading);
 }
 
 static void append_placeholder(const char *text)
@@ -277,37 +282,52 @@ static void on_new_save_clicked(GtkWidget *source, gpointer data)
 ** load/delete
 */
 
-static void on_load_response(GObject *source, GAsyncResult *result, gpointer data)
+/* saves_load copies a few megabytes synchronously; run it off the main loop so
+ * the spinner can actually paint. */
+static void load_thread(GTask *task, gpointer source, gpointer slot,
+                        GCancellable *cancellable)
 {
-    char *slot = data;
+    (void)source;
+    (void)cancellable;
 
-    if (ask_choice(source, result) == 1) {
-        GError *error = NULL;
-        if (!saves_load(slot, &error)) {
-            show_error("Could not load the save.", error);
-            g_clear_error(&error);
-        }
+    GError *error = NULL;
+    if (saves_load(slot, &error))
+        g_task_return_boolean(task, TRUE);
+    else
+        g_task_return_error(task, error);
+}
+
+static void on_load_finished(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    (void)data;
+
+    GError *error = NULL;
+    if (!g_task_propagate_boolean(G_TASK(result), &error)) {
+        show_error("Could not load the save.", error);
+        g_clear_error(&error);
     }
 
-    g_free(slot);
+    gtk_spinner_stop(GTK_SPINNER(load_spinner));
+    gtk_widget_set_visible(load_spinner, FALSE);
+    loading = FALSE;
+    update_button_state();
 }
 
 static void load_slot(const char *slot)
 {
-    if (slot == NULL)
+    if (slot == NULL || loading)
         return;
 
-    const char *choices[] = { "Overwrite", NULL };
-    char *label = config_slot_label(slot);
-    char *message = g_strdup_printf("Load \"%s\"?", label != NULL ? label : slot);
+    loading = TRUE;
+    update_button_state();
+    gtk_widget_set_visible(load_spinner, TRUE);
+    gtk_spinner_start(GTK_SPINNER(load_spinner));
 
-    ask(message,
-        "This overwrites your current Elden Ring save and cannot be undone. "
-        "Make sure the game is closed first.",
-        choices, on_load_response, g_strdup(slot));
-
-    g_free(message);
-    g_free(label);
+    GTask *task = g_task_new(NULL, NULL, on_load_finished, NULL);
+    g_task_set_task_data(task, g_strdup(slot), g_free);
+    g_task_run_in_thread(task, load_thread);
+    g_object_unref(task);
 }
 
 static void on_load_clicked(GtkWidget *source, gpointer data)
@@ -812,13 +832,17 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_margin_end(actions, 12);
     gtk_box_append(GTK_BOX(box), actions);
 
-    GtkWidget *new_button = gtk_button_new_with_label("New Save");
+    new_button = gtk_button_new_with_label("New Save");
     g_signal_connect(new_button, "clicked", G_CALLBACK(on_new_save_clicked), NULL);
     gtk_box_append(GTK_BOX(actions), new_button);
 
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(spacer, TRUE);
     gtk_box_append(GTK_BOX(actions), spacer);
+
+    load_spinner = gtk_spinner_new();
+    gtk_widget_set_visible(load_spinner, FALSE);
+    gtk_box_append(GTK_BOX(actions), load_spinner);
 
     load_button = gtk_button_new_with_label("Load");
     g_signal_connect(load_button, "clicked", G_CALLBACK(on_load_clicked), NULL);

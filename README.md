@@ -88,11 +88,12 @@ pointing you back at **Settings → Configure…**.
 - **Delete** — select a row and click Delete. Removes the files permanently.
 - **Ctrl+Q** — quit. Also under File → Quit.
 
-Single click selects a row; double click loads it. Both Load and Delete ask for
-confirmation first.
+Single click selects a row; double click loads it. Delete asks for confirmation
+first. Load does not.
 
-> ⚠️ **Load overwrites your live Elden Ring save and cannot be undone.** The
-> app does not back up what it is about to replace. Close the game before
+> ⚠️ **Load applies immediately, with no confirmation. It overwrites your live
+> Elden Ring save and cannot be undone.** A double-click on a row is enough.
+> The app does not back up what it is about to replace. Close the game before
 > loading — Elden Ring writes its save on exit and will clobber whatever you
 > just restored. If the current state matters, take a New Save of it first.
 
