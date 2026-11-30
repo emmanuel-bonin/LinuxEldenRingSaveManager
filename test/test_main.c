@@ -66,8 +66,10 @@ static void test_format_timestamp_requires_separator(void)
 static int compare(const char *dir_a, const char *label_a,
                    const char *dir_b, const char *label_b)
 {
-    Slot a = { (char *)dir_a, (char *)label_a };
-    Slot b = { (char *)dir_b, (char *)label_b };
+    /* The folder plays no part in the order: saves are compared within one
+     * group at a time. */
+    Slot a = { (char *)dir_a, (char *)label_a, NULL };
+    Slot b = { (char *)dir_b, (char *)label_b, NULL };
     const Slot *pa = &a;
     const Slot *pb = &b;
 
@@ -134,6 +136,52 @@ static void test_sort_by_name_handles_missing_label(void)
     g_assert_cmpint(compare("save_a", NULL, "save_b", "Altus"), <, 0);
 }
 
+/*
+** folder order
+**
+** Folders are drawn above the saves that are in no folder, and sort among
+** themselves by name whichever key the sort bar is on, because a folder has no
+** date of its own.
+*/
+
+static int compare_folder_names(const char *a, const char *b)
+{
+    const char *pa = a;
+    const char *pb = b;
+
+    return compare_folders(&pa, &pb);
+}
+
+static void test_folders_sort_by_name(void)
+{
+    set_order("date", FALSE);
+    g_assert_cmpint(compare_folder_names("Attempts", "Runs"), <, 0);
+    g_assert_cmpint(compare_folder_names("Runs", "Attempts"), >, 0);
+
+    set_order("name", FALSE);
+    g_assert_cmpint(compare_folder_names("Attempts", "Runs"), <, 0);
+}
+
+/* One toggle has to reverse the whole list, folders included, or the list reads
+ * as two halves running in opposite directions. */
+static void test_folders_follow_the_sort_direction(void)
+{
+    set_order("date", TRUE);
+    g_assert_cmpint(compare_folder_names("Attempts", "Runs"), >, 0);
+
+    set_order("name", TRUE);
+    g_assert_cmpint(compare_folder_names("Attempts", "Runs"), >, 0);
+}
+
+/* Folder names are typed by hand, so "ng+" and "NG+" must not split into two
+ * blocks by case, exactly as save names do not. */
+static void test_folders_sort_ignores_case(void)
+{
+    set_order("name", FALSE);
+    g_assert_cmpint(compare_folder_names("attempts", "Runs"), <, 0);
+    g_assert_cmpint(compare_folder_names("ATTEMPTS", "runs"), <, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -152,6 +200,11 @@ int main(int argc, char **argv)
     g_test_add_func("/main/sort/name-tie", test_sort_by_name_breaks_ties_on_dir);
     g_test_add_func("/main/sort/name-missing-label",
                     test_sort_by_name_handles_missing_label);
+
+    g_test_add_func("/main/folders/by-name", test_folders_sort_by_name);
+    g_test_add_func("/main/folders/direction",
+                    test_folders_follow_the_sort_direction);
+    g_test_add_func("/main/folders/case", test_folders_sort_ignores_case);
 
     return g_test_run();
 }

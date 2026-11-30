@@ -695,9 +695,10 @@ static void test_count_in(Fix *fx, gconstpointer d)
     g_assert_cmpint(saves_count_in(root), ==, 0);
 
     for (int i = 0; i < 3; i++) {
-        char *name = g_strdup_printf("slot%d", i);
+        char *name = g_strdup_printf("save_slot%d", i);
         char *path = g_build_filename(root, name, NULL);
         tu_mkdir_p(path);
+        config_add_slot(name, "x");
         g_free(path);
         g_free(name);
     }
@@ -710,6 +711,437 @@ static void test_count_in(Fix *fx, gconstpointer d)
     g_free(loose);
     g_free(root);
     g_free(missing);
+}
+
+/* The count drives the "move N existing saves?" prompt, so a folder must not be
+ * counted as a save: what has to move is the saves inside it. */
+static void test_count_in_counts_saves_not_folders(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    char *root = tu_path("counted", NULL);
+    char *folder = g_build_filename(root, "Runs", NULL);
+    tu_mkdir_p(folder);
+
+    /* The folder on its own counts for nothing. */
+    g_assert_cmpint(saves_count_in(root), ==, 0);
+
+    char *nested = g_build_filename(folder, "save_nested", NULL);
+    tu_mkdir_p(nested);
+    config_add_slot("save_nested", "x");
+
+    char *at_root = g_build_filename(root, "save_root", NULL);
+    tu_mkdir_p(at_root);
+    config_add_slot("save_root", "x");
+
+    g_assert_cmpint(saves_count_in(root), ==, 2);
+
+    g_free(at_root);
+    g_free(nested);
+    g_free(folder);
+    g_free(root);
+}
+
+/* ---- folders ------------------------------------------------------------ */
+
+/* Registers a slot and writes its save file, at the root of the saves dir or
+ * inside folder. */
+static void put_slot(const char *dir, const char *folder)
+{
+    char *path = folder != NULL
+                     ? g_build_filename(config_saves_dir(), folder, dir, SL2,
+                                        NULL)
+                     : g_build_filename(config_saves_dir(), dir, SL2, NULL);
+
+    tu_write(path, dir);
+    config_add_slot(dir, dir);
+
+    g_free(path);
+}
+
+static gboolean slot_is_in(const char *dir, const char *folder)
+{
+    char *got = saves_slot_folder(dir);
+    gboolean same = g_strcmp0(got, folder) == 0;
+    g_free(got);
+
+    return same;
+}
+
+/* The name becomes a directory name, so anything that would escape the saves
+ * dir, hide the folder or be mistaken for a save has to be refused. */
+static void test_folder_name_valid(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_name_valid("NG+ runs"));
+    g_assert_true(saves_folder_name_valid("Boss attempts"));
+    /* A folder name is a value in the list view, not a key, so punctuation
+     * that would break an INI key is still fine here. */
+    g_assert_true(saves_folder_name_valid("a=b;c[d]"));
+
+    g_assert_false(saves_folder_name_valid(NULL));
+    g_assert_false(saves_folder_name_valid(""));
+    g_assert_false(saves_folder_name_valid("."));
+    g_assert_false(saves_folder_name_valid(".."));
+    g_assert_false(saves_folder_name_valid(".hidden"));
+    g_assert_false(saves_folder_name_valid("up/down"));
+    g_assert_false(saves_folder_name_valid("../escape"));
+    /* Slot directories own this prefix. */
+    g_assert_false(saves_folder_name_valid("save_20261114_140233"));
+}
+
+static void test_folder_create(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_false(saves_folder_exists("Runs"));
+    g_assert_true(saves_folder_create("Runs", NULL));
+    g_assert_true(saves_folder_exists("Runs"));
+
+    char *path = g_build_filename(config_saves_dir(), "Runs", NULL);
+    g_assert_true(tu_is_dir(path));
+    g_free(path);
+}
+
+static void test_folder_create_rejects_duplicate(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+
+    GError *error = NULL;
+    g_assert_false(saves_folder_create("Runs", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+    g_clear_error(&error);
+}
+
+static void test_folder_create_rejects_invalid_name(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    GError *error = NULL;
+    g_assert_false(saves_folder_create("../escape", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME);
+    g_clear_error(&error);
+
+    /* Nothing was created under another name either. */
+    char **folders = saves_folders();
+    g_assert_null(folders[0]);
+    g_strfreev(folders);
+}
+
+/* The list view draws one row per folder, so a save must never produce one --
+ * including a save whose config entry has gone missing, which is still a save
+ * sitting on disk and not an empty folder. */
+static void test_folders_lists_folders_only(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    g_assert_true(saves_folder_create("Attempts", NULL));
+    put_slot("save_20261114_140233", NULL);
+
+    /* A slot directory with no config entry. */
+    char *orphan = g_build_filename(config_saves_dir(), "save_orphan", SL2,
+                                    NULL);
+    tu_write(orphan, "x");
+    g_free(orphan);
+
+    char **folders = saves_folders();
+    g_assert_cmpstr(folders[0], ==, "Attempts");
+    g_assert_cmpstr(folders[1], ==, "Runs");
+    g_assert_null(folders[2]);
+    g_strfreev(folders);
+}
+
+static void test_folder_count(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    g_assert_cmpint(saves_folder_count("Runs"), ==, 0);
+
+    put_slot("save_a", "Runs");
+    put_slot("save_b", "Runs");
+    put_slot("save_c", NULL);
+
+    g_assert_cmpint(saves_folder_count("Runs"), ==, 2);
+    /* Asking about something that is not a folder is not a crash. */
+    g_assert_cmpint(saves_folder_count("nope"), ==, 0);
+    g_assert_cmpint(saves_folder_count(NULL), ==, 0);
+}
+
+static void test_slot_folder_reports_where_a_save_is(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+    put_slot("save_b", NULL);
+
+    g_assert_true(slot_is_in("save_a", "Runs"));
+    g_assert_true(slot_is_in("save_b", NULL));
+    /* A save that is not on disk is nowhere, not at the root. */
+    g_assert_true(slot_is_in("save_gone", NULL));
+    g_assert_false(saves_slot_exists("save_gone"));
+}
+
+/* Dragging a save into a folder and back out is the only way saves are
+ * organised, so it has to move the files and nothing else. */
+static void test_slot_move_in_and_out(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", NULL);
+
+    g_assert_true(saves_slot_move("save_a", "Runs", NULL));
+    g_assert_true(slot_is_in("save_a", "Runs"));
+    g_assert_true(saves_slot_exists("save_a"));
+
+    char *moved = g_build_filename(config_saves_dir(), "Runs", "save_a", SL2,
+                                   NULL);
+    char *gone = g_build_filename(config_saves_dir(), "save_a", NULL);
+    g_assert_true(tu_exists(moved));
+    g_assert_false(tu_exists(gone));
+
+    /* The save file itself travelled untouched. */
+    char *contents = tu_read(moved);
+    g_assert_cmpstr(contents, ==, "save_a");
+    g_free(contents);
+
+    /* And back out again. */
+    g_assert_true(saves_slot_move("save_a", NULL, NULL));
+    g_assert_true(slot_is_in("save_a", NULL));
+    g_assert_true(tu_exists(gone));
+    g_assert_false(tu_exists(moved));
+
+    /* The label is untouched by a move: it lives in the config. */
+    char *label = config_slot_label("save_a");
+    g_assert_cmpstr(label, ==, "save_a");
+    g_free(label);
+
+    g_free(gone);
+    g_free(moved);
+}
+
+static void test_slot_move_to_same_place_is_a_noop(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+
+    g_assert_true(saves_slot_move("save_a", "Runs", NULL));
+    g_assert_true(slot_is_in("save_a", "Runs"));
+
+    put_slot("save_b", NULL);
+    g_assert_true(saves_slot_move("save_b", NULL, NULL));
+    g_assert_true(slot_is_in("save_b", NULL));
+    g_assert_true(saves_slot_exists("save_b"));
+}
+
+static void test_slot_move_rejects_unknown_targets(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    put_slot("save_a", NULL);
+
+    GError *error = NULL;
+    g_assert_false(saves_slot_move("save_a", "Nowhere", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_clear_error(&error);
+    /* The save stayed where it was. */
+    g_assert_true(slot_is_in("save_a", NULL));
+
+    g_assert_false(saves_slot_move("save_gone", NULL, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_clear_error(&error);
+}
+
+/* The whole point of folders is that a save keeps working inside one. Every
+ * operation resolves the slot through the same lookup, so this is the test that
+ * catches a path built from the saves root alone. */
+static void test_slot_operations_work_inside_a_folder(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_live_save(fx, "live");
+    g_assert_true(saves_create("nested", NULL));
+
+    char *slot = only_slot();
+    g_assert_true(saves_slot_move(slot, "Runs", NULL));
+    g_assert_true(saves_slot_exists(slot));
+
+    /* Overwrite reaches it. */
+    put_live_save(fx, "second");
+    g_assert_true(saves_overwrite(slot, NULL));
+
+    char *nested = g_build_filename(config_saves_dir(), "Runs", slot, SL2, NULL);
+    char *contents = tu_read(nested);
+    g_assert_cmpstr(contents, ==, "second");
+    g_free(contents);
+
+    /* Load reaches it. */
+    put_live_save(fx, "third");
+    g_assert_true(saves_load(slot, NULL));
+
+    char *live = g_build_filename(fx->game_dir, SL2, NULL);
+    contents = tu_read(live);
+    g_assert_cmpstr(contents, ==, "second");
+    g_free(contents);
+
+    /* Delete reaches it, and leaves the folder standing. */
+    g_assert_true(saves_delete(slot, NULL));
+    g_assert_false(tu_exists(nested));
+    g_assert_false(config_has_slot(slot));
+    g_assert_true(saves_folder_exists("Runs"));
+
+    g_free(live);
+    g_free(nested);
+    g_free(slot);
+}
+
+static void test_folder_rename(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+
+    g_assert_true(saves_folder_rename("Runs", "NG+ runs", NULL));
+
+    g_assert_false(saves_folder_exists("Runs"));
+    g_assert_true(saves_folder_exists("NG+ runs"));
+    /* The save went with it and is still registered under its own name. */
+    g_assert_true(slot_is_in("save_a", "NG+ runs"));
+    g_assert_true(config_has_slot("save_a"));
+}
+
+static void test_folder_rename_rejects_bad_targets(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    g_assert_true(saves_folder_create("Attempts", NULL));
+
+    GError *error = NULL;
+    g_assert_false(saves_folder_rename("Runs", "Attempts", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+    g_clear_error(&error);
+
+    g_assert_false(saves_folder_rename("Runs", "../escape", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME);
+    g_clear_error(&error);
+
+    g_assert_false(saves_folder_rename("Nowhere", "Runs", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_clear_error(&error);
+
+    /* Both folders are still there, under their own names. */
+    g_assert_true(saves_folder_exists("Runs"));
+    g_assert_true(saves_folder_exists("Attempts"));
+}
+
+static void test_folder_delete_empty(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    g_assert_true(saves_folder_delete("Runs", TRUE, NULL));
+    g_assert_false(saves_folder_exists("Runs"));
+}
+
+/* Keeping the saves is the answer that must never lose a file: the folder goes,
+ * the saves come back to the root and stay listed. */
+static void test_folder_delete_keeping_saves(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+    put_slot("save_b", "Runs");
+
+    g_assert_true(saves_folder_delete("Runs", TRUE, NULL));
+
+    g_assert_false(saves_folder_exists("Runs"));
+    g_assert_true(slot_is_in("save_a", NULL));
+    g_assert_true(slot_is_in("save_b", NULL));
+    g_assert_true(config_has_slot("save_a"));
+    g_assert_true(config_has_slot("save_b"));
+
+    char *kept = g_build_filename(config_saves_dir(), "save_a", SL2, NULL);
+    char *contents = tu_read(kept);
+    g_assert_cmpstr(contents, ==, "save_a");
+    g_free(contents);
+    g_free(kept);
+}
+
+static void test_folder_delete_removing_saves(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+    put_slot("save_b", NULL);
+    g_assert_true(config_commit(NULL));
+
+    g_assert_true(saves_folder_delete("Runs", FALSE, NULL));
+
+    g_assert_false(saves_folder_exists("Runs"));
+    /* The save inside is gone from disk and from the registry. */
+    g_assert_false(saves_slot_exists("save_a"));
+    g_assert_false(config_has_slot("save_a"));
+    /* The one outside was not touched. */
+    g_assert_true(saves_slot_exists("save_b"));
+    g_assert_true(config_has_slot("save_b"));
+}
+
+/* saves_delete refuses to remove the main save; deleting the folder around it
+ * must not be a way round that, and must refuse before anything is removed. */
+static void test_folder_delete_refuses_to_remove_the_main_save(Fix *fx,
+                                                               gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    g_assert_true(saves_folder_create("Runs", NULL));
+    put_slot("save_a", "Runs");
+    put_slot("save_b", "Runs");
+    config_set_main_slot("save_b");
+
+    GError *error = NULL;
+    g_assert_false(saves_folder_delete("Runs", FALSE, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+    g_clear_error(&error);
+
+    /* Not even the save it was allowed to delete was touched. */
+    g_assert_true(saves_folder_exists("Runs"));
+    g_assert_true(saves_slot_exists("save_a"));
+    g_assert_true(saves_slot_exists("save_b"));
+
+    /* Keeping them is still allowed: nothing is lost that way. */
+    g_assert_true(saves_folder_delete("Runs", TRUE, NULL));
+    g_assert_true(slot_is_in("save_b", NULL));
+    g_assert_cmpstr(config_main_slot(), ==, "save_b");
 }
 
 /* ---- move_all ----------------------------------------------------------- */
@@ -753,6 +1185,47 @@ static void test_move_all_moves_slots(Fix *fx, gconstpointer d)
 
 /* Moving from a directory that was never created is a no-op, not an error:
  * the data dir can be changed before any save has been taken. */
+/* Changing the manager's data directory moves everything to the new location,
+ * file by file so it works across filesystems. A folder holds directories
+ * rather than files, so without the extra level its saves would be left behind
+ * while the move still reported success. */
+static void test_move_all_moves_folders(Fix *fx, gconstpointer d)
+{
+    (void)d;
+    (void)fx;
+
+    char *from = tu_path("from", NULL);
+    char *to = tu_path("to", NULL);
+
+    char *nested = g_build_filename(from, "Runs", "save_a", SL2, NULL);
+    char *at_root = g_build_filename(from, "save_b", SL2, NULL);
+    tu_write(nested, "a");
+    tu_write(at_root, "b");
+    config_add_slot("save_a", "a");
+    config_add_slot("save_b", "b");
+
+    GError *error = NULL;
+    g_assert_true(saves_move_all(from, to, &error));
+    g_assert_no_error(error);
+
+    char *moved_nested = g_build_filename(to, "Runs", "save_a", NULL);
+    char *moved_root = g_build_filename(to, "save_b", NULL);
+    assert_file_contents(moved_nested, SL2, "a");
+    assert_file_contents(moved_root, SL2, "b");
+
+    /* The folder was recreated at the destination and removed at the source. */
+    char *old_folder = g_build_filename(from, "Runs", NULL);
+    g_assert_false(tu_exists(old_folder));
+
+    g_free(old_folder);
+    g_free(moved_nested);
+    g_free(moved_root);
+    g_free(nested);
+    g_free(at_root);
+    g_free(from);
+    g_free(to);
+}
+
 static void test_move_all_missing_source_is_ok(Fix *fx, gconstpointer d)
 {
     (void)d;
@@ -898,8 +1371,33 @@ int main(int argc, char **argv)
     ADD("/saves/query/slot-exists", test_slot_exists);
     ADD("/saves/query/has-save-files", test_dir_has_save_files);
     ADD("/saves/query/count", test_count_in);
+    ADD("/saves/query/count-skips-folders",
+        test_count_in_counts_saves_not_folders);
+
+    ADD("/saves/folder/name-valid", test_folder_name_valid);
+    ADD("/saves/folder/create", test_folder_create);
+    ADD("/saves/folder/create-duplicate", test_folder_create_rejects_duplicate);
+    ADD("/saves/folder/create-invalid",
+        test_folder_create_rejects_invalid_name);
+    ADD("/saves/folder/list", test_folders_lists_folders_only);
+    ADD("/saves/folder/count", test_folder_count);
+    ADD("/saves/folder/slot-folder",
+        test_slot_folder_reports_where_a_save_is);
+    ADD("/saves/folder/move-in-out", test_slot_move_in_and_out);
+    ADD("/saves/folder/move-noop", test_slot_move_to_same_place_is_a_noop);
+    ADD("/saves/folder/move-unknown", test_slot_move_rejects_unknown_targets);
+    ADD("/saves/folder/slot-operations",
+        test_slot_operations_work_inside_a_folder);
+    ADD("/saves/folder/rename", test_folder_rename);
+    ADD("/saves/folder/rename-rejects", test_folder_rename_rejects_bad_targets);
+    ADD("/saves/folder/delete-empty", test_folder_delete_empty);
+    ADD("/saves/folder/delete-keeping", test_folder_delete_keeping_saves);
+    ADD("/saves/folder/delete-removing", test_folder_delete_removing_saves);
+    ADD("/saves/folder/delete-refuses-main",
+        test_folder_delete_refuses_to_remove_the_main_save);
 
     ADD("/saves/move/moves", test_move_all_moves_slots);
+    ADD("/saves/move/folders", test_move_all_moves_folders);
     ADD("/saves/move/missing-source", test_move_all_missing_source_is_ok);
     ADD("/saves/move/empty-source", test_move_all_empty_source_is_ok);
     ADD("/saves/move/loose-files", test_move_all_ignores_loose_files);

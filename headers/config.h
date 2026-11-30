@@ -54,6 +54,16 @@ gboolean config_has_slot(const char *dir);
 const char *config_main_slot(void);
 void config_set_main_slot(const char *dir);
 
+/* Folders whose contents are hidden in the list. Persisted so the tree looks
+ * the same on the next run. Expanded is the default: only collapsed folders are
+ * recorded. Caller frees with g_strfreev(). */
+char **config_collapsed_folders(void);
+gboolean config_folder_collapsed(const char *folder);
+void config_set_folder_collapsed(const char *folder, gboolean collapsed);
+/* Drops any collapsed entry for folder. Used when it is renamed or deleted, so
+ * the list cannot accumulate names that no longer exist. */
+void config_forget_folder(const char *folder);
+
 /* List order. "date" (the default) or "name". */
 const char *config_sort_by(void);
 void config_set_sort_by(const char *key);

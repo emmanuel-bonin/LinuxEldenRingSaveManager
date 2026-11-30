@@ -536,6 +536,105 @@ static void test_sort_rejects_unknown_key(gpointer f, gconstpointer d)
     g_assert_cmpstr(config_sort_by(), ==, "date");
 }
 
+/* ---- collapsed folders -------------------------------------------------- */
+
+/* A folder nobody has touched is open: only the collapsed ones are recorded, so
+ * creating a folder must not need a config write to be usable. */
+static void test_folders_expanded_by_default(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    g_assert_false(config_folder_collapsed("Runs"));
+    g_assert_false(config_folder_collapsed(NULL));
+
+    char **collapsed = config_collapsed_folders();
+    g_assert_null(collapsed[0]);
+    g_strfreev(collapsed);
+}
+
+static void test_folder_collapsed_persists(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_game_save_dir("/games/er");
+    config_set_folder_collapsed("Runs", TRUE);
+    config_set_folder_collapsed("Attempts", TRUE);
+    g_assert_true(config_commit(NULL));
+
+    init_fresh();
+    g_assert_true(config_folder_collapsed("Runs"));
+    g_assert_true(config_folder_collapsed("Attempts"));
+    g_assert_false(config_folder_collapsed("Other"));
+}
+
+/* Expanding drops the entry rather than storing a false, so the list cannot
+ * grow a record for every folder ever opened. */
+static void test_folder_expanding_removes_the_entry(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_folder_collapsed("Runs", TRUE);
+    config_set_folder_collapsed("Attempts", TRUE);
+    config_set_folder_collapsed("Runs", FALSE);
+
+    char **collapsed = config_collapsed_folders();
+    g_assert_cmpstr(collapsed[0], ==, "Attempts");
+    g_assert_null(collapsed[1]);
+    g_strfreev(collapsed);
+
+    /* Collapsing twice does not record it twice. */
+    config_set_folder_collapsed("Attempts", TRUE);
+    collapsed = config_collapsed_folders();
+    g_assert_cmpstr(collapsed[0], ==, "Attempts");
+    g_assert_null(collapsed[1]);
+    g_strfreev(collapsed);
+}
+
+static void test_forget_folder(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_folder_collapsed("Runs", TRUE);
+    config_forget_folder("Runs");
+    g_assert_false(config_folder_collapsed("Runs"));
+
+    /* Forgetting something that was never recorded is not an error. */
+    config_forget_folder("Nothing");
+    config_forget_folder(NULL);
+}
+
+/* Folder names are typed by the user. They are stored as list values precisely
+ * so that the characters a key file reserves survive the round trip: as keys
+ * these names would be mangled or would corrupt the file. */
+static void test_folder_names_with_special_characters(gpointer f,
+                                                      gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+    config_set_game_save_dir("/games/er");
+
+    const char *awkward[] = {
+        "NG+ runs", "a=b", "semi;colon", "[bracketed]", "tab\there",
+    };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(awkward); i++)
+        config_set_folder_collapsed(awkward[i], TRUE);
+    g_assert_true(config_commit(NULL));
+
+    init_fresh();
+    for (gsize i = 0; i < G_N_ELEMENTS(awkward); i++)
+        g_assert_true(config_folder_collapsed(awkward[i]));
+}
+
 /* ---- game save dir detection ------------------------------------------- */
 
 /* Creates <steam_root>/<ER subpath>/<id>/ in the sandbox and returns it. */
@@ -708,6 +807,14 @@ int main(int argc, char **argv)
     ADD("/config/main-slot/cleared", test_main_slot_cleared_persists);
     ADD("/config/main-slot/remove-clears", test_remove_slot_clears_main);
     ADD("/config/main-slot/remove-other", test_remove_other_slot_keeps_main);
+
+    ADD("/config/folders/default", test_folders_expanded_by_default);
+    ADD("/config/folders/persist", test_folder_collapsed_persists);
+    ADD("/config/folders/expand-removes",
+        test_folder_expanding_removes_the_entry);
+    ADD("/config/folders/forget", test_forget_folder);
+    ADD("/config/folders/special-chars",
+        test_folder_names_with_special_characters);
 
     ADD("/config/sort/default", test_sort_defaults_to_date_ascending);
     ADD("/config/sort/persist", test_sort_persists);

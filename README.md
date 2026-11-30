@@ -83,25 +83,78 @@ pointing you back at **Settings → Configure…**.
 
 ## Using it
 
-- **New Save** — asks for a name, then snapshots the current game save.
-- **Save to Main** — snapshots the current game save straight into the main
-  save, replacing what was in it. The first click creates it.
+The buttons on the left read the game's own save files. The ones on the right
+act on the row you selected.
+
+- **New Save** — asks for a name, then snapshots the game's current save.
+- **New Folder** — asks for a name and creates an empty folder to drag saves
+  into.
+- **Update Main** — snapshots the game's current save straight into the main
+  save, replacing what was in it. The first click creates it. It does *not*
+  promote the row you selected — to do that, click the outline star on that row.
 - **Load** — select a row and click Load, or double-click the row.
 - **Delete** — select a row and click Delete. Removes the files permanently.
   Disabled for the main save.
 - **Ctrl+Q** — quit. Also under File → Quit.
 
 Each row carries two small buttons: a pencil to rename the save, and an outline
-star to make it the main save.
+star to make it the main save. The main save row has neither — see below.
 
-Single click selects a row; double click loads it. Delete and Save to Main ask
+Single click selects a row; double click loads it. Delete and Update Main ask
 for confirmation first. Load does not.
+
+### While the game is running
+
+The app watches for Elden Ring and says so in a bar above the buttons, and
+**Load is disabled** for as long as it is open.
+
+This is not caution for its own sake: Elden Ring writes its save files back out
+when it exits, so a save restored while the game is running is silently replaced
+a few minutes later. Loading then looks like the app lost your save.
+
+New Save and Update Main stay available, but be aware a snapshot taken mid-game
+holds what the game has last written to disk, which may not be your latest
+progress.
+
+Detection is by process name (`eldenring.exe` in `/proc`), checked every couple
+of seconds. If the game is running in a way that does not show that name, the
+button simply stays enabled — the check only ever discourages an action, never
+permits one.
+
+### Folders
+
+Saves can be grouped into folders, one level deep — folders hold saves, never
+other folders.
+
+- **New Folder** creates one. New saves always arrive outside any folder.
+- **Drag a save onto a folder** to put it in. Drag it onto the empty space below
+  the list to take it back out, or onto another save to drop it wherever that
+  save is.
+- **Click a folder header** — anywhere on it, not just the arrow — to fold it
+  shut or open it again. Which folders are closed is remembered between runs.
+  The header says how many saves are inside, so a closed folder still tells you
+  what it is hiding.
+- The pencil and bin on a folder header rename and delete it.
+
+Deleting a folder that still has saves in it asks what to do with them:
+**Keep Saves** moves them out of the folder and leaves them in the list, while
+**Delete Saves** removes their files permanently. A folder holding the main save
+cannot be deleted with **Delete Saves** — star another save first, or keep them.
+
+Folders are real directories inside `saves/`, so the layout in your file manager
+is the layout in the app. Renaming a folder renames the directory; the saves
+inside keep their own names and are not touched. Unlike save names, a folder
+name has to work as a directory name: no `/`, no leading `.`, and not something
+starting with `save_`.
+
+Folders always sort by name, whichever key the sort bar is on, and are listed
+above the saves that are in no folder.
 
 ### The main save
 
 One save can be marked as **main** — the run you keep coming back to, as
 opposed to the checkpoints you keep around. It shows a filled star and is pinned
-to the top of the list whatever the sort order, and **Save to Main** overwrites
+to the top of the list whatever the sort order, and **Update Main** overwrites
 it in one click instead of asking for a name.
 
 **It cannot be deleted.** Delete stays greyed out while it is selected, and the
@@ -109,9 +162,13 @@ refusal is in the file-handling code too, so nothing can remove it by accident.
 To get rid of it, star another save first — the pin moves, and the former main
 save becomes deletable like any other.
 
-Apart from that it is an ordinary save: listed, loaded and renamed like the
-rest. With nothing marked yet, **Save to Main** creates a save called *Main
-save* and marks it; the pencil renames it.
+**It cannot be renamed either.** Its row carries no pencil: the main save is a
+fixed slot, not a save you name. Star another save and the former main save gets
+its buttons back, rename included.
+
+Apart from that it is an ordinary save: listed and loaded like the rest. With
+nothing marked yet, **Update Main** creates a save called *Main save* and marks
+it.
 
 It is not the same thing as the one-off **backup** taken at first launch, which
 the manager never writes to again.
@@ -135,6 +192,7 @@ in. The main save stays on top in every order.
 | --- | --- |
 | `~/.elden-ring-save-manager/config.ini` | settings and the list of snapshot names |
 | `<data dir>/saves/save_YYYYmmdd_HHMMSS/` | one directory per snapshot, holding the copied `.sl2` files |
+| `<data dir>/saves/<folder>/save_YYYYmmdd_HHMMSS/` | a snapshot that has been put in a folder |
 
 The config file location is fixed and cannot be changed. The **data directory**
 can — Settings → Configure… has a second field for it. It defaults to
@@ -156,6 +214,7 @@ data_dir=/home/you/.elden-ring-save-manager
 main_slot=save_20261114_181500
 sort_by=date
 sort_desc=false
+collapsed_folders=Boss attempts;
 
 [saves]
 save_20261114_140233=Before Radahn
@@ -169,6 +228,11 @@ shown in the list.
 `sort_by` is `date` or `name` — anything else falls back to `date` — and
 `sort_desc` reverses the order.
 
+`collapsed_folders` lists the folders currently folded shut, and is absent when
+they are all open. Nothing else records folders: which folder a save is in is
+simply where its directory sits on disk, so the config and the filesystem cannot
+disagree about it. Move a directory by hand and the app follows.
+
 ## How it works
 
 - A snapshot copies every `*.sl2` and `*.sl2.bak` file out of the game folder
@@ -177,7 +241,7 @@ shown in the list.
   if that second already has a snapshot. The display name you type lives in
   `config.ini`, not in the directory name, so a rename only edits the config and
   never touches the save files.
-- **Save to Main** reuses the main save's existing directory, so the timestamp
+- **Update Main** reuses the main save's existing directory, so the timestamp
   it shows stays the one it was first taken at, and its name is left alone.
 - A snapshot that fails mid-copy is cleaned up rather than left half-written.
 - Snapshotting a folder with no `.sl2` files is reported as an error instead of
@@ -185,6 +249,12 @@ shown in the list.
 - Snapshots whose directory has been moved or deleted outside the app are
   hidden from the list, since they cannot be loaded. Their `config.ini` entry
   stays behind.
+- A folder is just a directory under `saves/` that is not a snapshot. Creating
+  one is a `mkdir`, renaming one is a `rename`, and dragging a save in or out
+  moves its directory — the `.sl2` files inside are never opened, let alone
+  copied.
+- Changing the data directory moves folders too, recreating them at the
+  destination with their saves inside.
 
 ## Source layout
 
@@ -194,7 +264,8 @@ Sources live in `src/`, their headers in `headers/`.
 | --- | --- |
 | `src/main.c` | GTK UI: window, list, dialogs, menu actions |
 | `src/config.c` / `headers/config.h` | `config.ini` handling, path resolution, Steam detection, snapshot registry |
-| `src/saves.c` / `headers/saves.h` | the filesystem work: copy, move, delete |
+| `src/saves.c` / `headers/saves.h` | the filesystem work: copy, move, delete, folders |
+| `src/game.c` / `headers/game.h` | is Elden Ring running right now |
 | `install.sh` | dependency check, build and install, for `curl … \| sh` |
 
 The UI uses a plain menu bar rather than a header bar, so your window manager
@@ -207,5 +278,8 @@ opacity-based, so it stays readable in both light and dark themes.
 - The list does not watch the filesystem; changes made outside the app show up
   the next time the list refreshes.
 - Snapshot names are not checked for uniqueness.
+- Folders are one level deep: a folder cannot hold another folder.
+- The running-game check matches a process name, so a launcher that does not
+  expose `eldenring.exe` goes undetected and Load stays enabled.
 - Single profile only: one game save folder at a time.
 - No license file yet, so no usage terms are granted.

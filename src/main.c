@@ -1,18 +1,28 @@
 #include "config.h"
+#include "game.h"
 #include "saves.h"
 
 #include <gtk/gtk.h>
 
+#include <stdlib.h>
+
+/* How often the game is looked for. Long enough to be free, short enough that
+ * the Load button is greyed out before the player reaches for it. */
+#define GAME_POLL_SECONDS 2
+
 static GtkWindow *window;
 static GtkListBox *list;
 static GtkWidget *new_button;
+static GtkWidget *new_folder_button;
 static GtkWidget *main_button;
 static GtkWidget *load_button;
 static GtkWidget *delete_button;
 static GtkWidget *load_spinner;
+static GtkWidget *game_warning;
 static GtkWidget *sort_name_button;
 static GtkWidget *sort_date_button;
 static gboolean loading;
+static gboolean game_running;
 static gboolean pending_first_run;
 
 static void refresh_list(void);
@@ -21,6 +31,8 @@ static void show_config_dialog(gboolean first_run);
 /* Row buttons; defined with the dialogs they open. */
 static void on_rename_clicked(GtkWidget *source, gpointer data);
 static void on_set_main_clicked(GtkWidget *source, gpointer data);
+static void on_folder_rename_clicked(GtkWidget *source, gpointer data);
+static void on_folder_delete_clicked(GtkWidget *source, gpointer data);
 
 static const char *CSS =
     "row.save-row { padding: 10px 14px; }\n"
@@ -30,6 +42,16 @@ static const char *CSS =
     "row:selected .save-time { opacity: 0.8; }\n"
     ".save-empty { opacity: 0.6; font-style: italic; }\n"
     ".row-button { padding: 2px 6px; min-height: 0; min-width: 0; }\n"
+    "row.folder-row { padding: 6px 10px; }\n"
+    ".folder-name { font-weight: bold; }\n"
+    ".folder-count { font-size: 0.85em; opacity: 0.55; }\n"
+    /* The tree guide: an indent plus a rule down the left of every save that
+     * belongs to the folder above it. */
+    "row.folder-child { margin-left: 14px;"
+    " border-left: 2px solid alpha(currentColor, 0.15); }\n"
+    "row.drop-target { background: alpha(currentColor, 0.1); }\n"
+    ".game-warning { padding: 8px 14px; font-size: 0.9em; opacity: 0.75;"
+    " background: alpha(currentColor, 0.07); }\n"
     ".sort-bar { padding: 8px 12px; }\n"
     ".sort-active { font-weight: bold; }\n"
     ".field-label { font-weight: bold; }\n"
@@ -115,26 +137,185 @@ static char *format_slot_timestamp(const char *dir)
     return g_strdup_printf("%04d-%02d-%02d %02d:%02d:%02d", y, mo, d, h, mi, s);
 }
 
-/* A small flat button sitting at the end of a row. It keeps the slot it acts on
- * in its own object data, so the callback does not depend on which row is
- * selected. */
+/* A small flat button sitting at the end of a row. It keeps what it acts on -- a
+ * slot directory, or a folder name -- in its own object data, so the callback
+ * does not depend on which row is selected. */
 static GtkWidget *create_row_button(const char *icon, const char *tooltip,
-                                    const char *dir, GCallback callback)
+                                    const char *target, GCallback callback)
 {
     GtkWidget *button = gtk_button_new_from_icon_name(icon);
     gtk_widget_set_tooltip_text(button, tooltip);
     gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(button, "flat");
     gtk_widget_add_css_class(button, "row-button");
-    g_object_set_data_full(G_OBJECT(button), "slot-dir", g_strdup(dir), g_free);
+    g_object_set_data_full(G_OBJECT(button), "target", g_strdup(target), g_free);
     g_signal_connect(button, "clicked", callback, NULL);
 
     return button;
 }
 
-static GtkWidget *create_row(const char *dir, const char *label, gboolean is_main)
+/* What a row button acts on. */
+static const char *button_target(GtkWidget *button)
+{
+    return g_object_get_data(G_OBJECT(button), "target");
+}
+
+/* A button in the bottom bar: an icon beside a label, which GTK4 has no single
+ * call for. */
+static GtkWidget *create_action_button(const char *icon, const char *label,
+                                       const char *tooltip, GCallback callback)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon));
+    gtk_box_append(GTK_BOX(box), gtk_label_new(label));
+
+    GtkWidget *button = gtk_button_new();
+    gtk_button_set_child(GTK_BUTTON(button), box);
+    if (tooltip != NULL)
+        gtk_widget_set_tooltip_text(button, tooltip);
+    g_signal_connect(button, "clicked", callback, NULL);
+
+    return button;
+}
+
+/*
+** drag and drop
+**
+** A save is put into a folder, or taken back out of one, by dragging its row.
+** The payload is the slot directory name and is checked against the registry on
+** arrival, so a stray text drop from another application cannot move anything.
+** Drop targets carry their destination folder in their own object data; no
+** destination means the root of the saves dir.
+*/
+
+typedef struct {
+    char *dir;
+    char *folder; /* NULL for the root of the saves dir */
+} PendingMove;
+
+static gboolean apply_dropped_move(gpointer data)
+{
+    PendingMove *move = data;
+
+    GError *error = NULL;
+    if (!saves_slot_move(move->dir, move->folder, &error)) {
+        show_error("Could not move the save.", error);
+        g_clear_error(&error);
+    }
+
+    refresh_list();
+
+    g_free(move->dir);
+    g_free(move->folder);
+    g_free(move);
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x,
+                        double y, gpointer data)
+{
+    (void)x;
+    (void)y;
+
+    gtk_widget_remove_css_class(GTK_WIDGET(data), "drop-target");
+
+    if (!G_VALUE_HOLDS_STRING(value))
+        return FALSE;
+
+    /* Only a save this manager knows about can be moved, so a text drop from
+     * another application lands on nothing. */
+    const char *dir = g_value_get_string(value);
+    if (dir == NULL || !config_has_slot(dir))
+        return FALSE;
+
+    /* The move rebuilds the list, which destroys the row this drop target
+     * belongs to. Doing that while the drop is still being delivered would pull
+     * the ground out from under it, so it waits for the main loop. */
+    PendingMove *move = g_new0(PendingMove, 1);
+    move->dir = g_strdup(dir);
+    move->folder = g_strdup(g_object_get_data(G_OBJECT(target), "target"));
+    g_idle_add(apply_dropped_move, move);
+
+    return TRUE;
+}
+
+static GdkDragAction on_drop_enter(GtkDropTarget *target, double x, double y,
+                                   gpointer data)
+{
+    (void)target;
+    (void)x;
+    (void)y;
+
+    gtk_widget_add_css_class(GTK_WIDGET(data), "drop-target");
+
+    return GDK_ACTION_MOVE;
+}
+
+static void on_drop_leave(GtkDropTarget *target, gpointer data)
+{
+    (void)target;
+    gtk_widget_remove_css_class(GTK_WIDGET(data), "drop-target");
+}
+
+/* folder is the destination; NULL drops the save at the root. */
+static void add_drop_target(GtkWidget *widget, const char *folder)
+{
+    GtkDropTarget *target = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+
+    if (folder != NULL)
+        g_object_set_data_full(G_OBJECT(target), "target", g_strdup(folder),
+                               g_free);
+
+    g_signal_connect(target, "drop", G_CALLBACK(on_drop), widget);
+    g_signal_connect(target, "enter", G_CALLBACK(on_drop_enter), widget);
+    g_signal_connect(target, "leave", G_CALLBACK(on_drop_leave), widget);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
+}
+
+static GdkContentProvider *on_drag_prepare(GtkDragSource *source, double x,
+                                           double y, gpointer data)
+{
+    (void)x;
+    (void)y;
+
+    /* The row itself is the drag icon, so what is being moved is obvious. */
+    GdkPaintable *icon = gtk_widget_paintable_new(GTK_WIDGET(data));
+    gtk_drag_source_set_icon(source, icon, 0, 0);
+    g_object_unref(icon);
+
+    return gdk_content_provider_new_typed(
+        G_TYPE_STRING, (const char *)g_object_get_data(G_OBJECT(source),
+                                                       "target"));
+}
+
+static void add_drag_source(GtkWidget *row, const char *dir)
+{
+    GtkDragSource *source = gtk_drag_source_new();
+    gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
+    g_object_set_data_full(G_OBJECT(source), "target", g_strdup(dir), g_free);
+    g_signal_connect(source, "prepare", G_CALLBACK(on_drag_prepare), row);
+    gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(source));
+}
+
+/*
+** rows
+*/
+
+typedef struct {
+    char *dir;
+    char *label;
+    /* Folder the save sits in, or NULL when it sits at the root. */
+    char *folder;
+} Slot;
+
+static GtkWidget *create_row(const Slot *slot, gboolean is_main,
+                             gboolean in_folder)
 {
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    if (in_folder)
+        gtk_widget_set_margin_start(content, 10);
 
     /* Empty when not the main save, so every name still starts at the same x. */
     GtkWidget *star = gtk_image_new_from_icon_name(is_main ? "starred-symbolic"
@@ -149,33 +330,149 @@ static GtkWidget *create_row(const char *dir, const char *label, gboolean is_mai
     gtk_widget_set_hexpand(box, TRUE);
     gtk_box_append(GTK_BOX(content), box);
 
-    GtkWidget *name = gtk_label_new(label);
+    GtkWidget *name = gtk_label_new(slot->label);
     gtk_label_set_xalign(GTK_LABEL(name), 0.0);
     gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
     gtk_widget_add_css_class(name, "save-name");
     gtk_box_append(GTK_BOX(box), name);
 
-    char *stamp = format_slot_timestamp(dir);
-    GtkWidget *subtitle = gtk_label_new(stamp != NULL ? stamp : dir);
+    char *stamp = format_slot_timestamp(slot->dir);
+    GtkWidget *subtitle = gtk_label_new(stamp != NULL ? stamp : slot->dir);
     gtk_label_set_xalign(GTK_LABEL(subtitle), 0.0);
     gtk_widget_add_css_class(subtitle, "save-time");
     gtk_box_append(GTK_BOX(box), subtitle);
     g_free(stamp);
 
-    gtk_box_append(GTK_BOX(content),
-                   create_row_button("document-edit-symbolic", "Rename", dir,
-                                     G_CALLBACK(on_rename_clicked)));
+    /* The main save is shown at the top of the list wherever it lives, so when
+     * it is in a folder it says which one. */
+    if (is_main && slot->folder != NULL) {
+        GtkWidget *where = gtk_image_new_from_icon_name("folder-symbolic");
+        gtk_widget_set_valign(where, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(where, slot->folder);
+        gtk_box_append(GTK_BOX(content), where);
+    }
 
-    if (!is_main)
+    /* The main save carries no row buttons: it is already the main one, and its
+     * name is the fixed label of a fixed slot rather than something to edit.
+     * Star another save to free it, and it becomes an ordinary row again. */
+    if (!is_main) {
+        gtk_box_append(GTK_BOX(content),
+                       create_row_button("document-edit-symbolic", "Rename",
+                                         slot->dir,
+                                         G_CALLBACK(on_rename_clicked)));
         gtk_box_append(GTK_BOX(content),
                        create_row_button("non-starred-symbolic",
-                                         "Set as the main save", dir,
+                                         "Set as the main save", slot->dir,
                                          G_CALLBACK(on_set_main_clicked)));
+    }
 
     GtkWidget *row = gtk_list_box_row_new();
     gtk_widget_add_css_class(row, "save-row");
+    if (in_folder)
+        gtk_widget_add_css_class(row, "folder-child");
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), content);
-    g_object_set_data_full(G_OBJECT(row), "slot-dir", g_strdup(dir), g_free);
+    g_object_set_data_full(G_OBJECT(row), "slot-dir", g_strdup(slot->dir),
+                           g_free);
+
+    add_drag_source(row, slot->dir);
+    /* Dropping onto a save puts the dragged one wherever that save is. */
+    add_drop_target(row, slot->folder);
+
+    return row;
+}
+
+static void toggle_folder(const char *folder)
+{
+    config_set_folder_collapsed(folder, !config_folder_collapsed(folder));
+    commit_config(); /* persists the choice and rebuilds the list */
+}
+
+static void on_folder_toggle_clicked(GtkWidget *source, gpointer data)
+{
+    (void)data;
+    toggle_folder(button_target(source));
+}
+
+/* Clicking the name of a folder, and not only its arrow, folds it. The list box
+ * activates rows on double click, so "row-activated" would be the wrong signal
+ * for this.
+ *
+ * The gesture is on the name box rather than the whole header: a press on the
+ * rename or delete button reaches the header too, and would fold the folder
+ * instead of opening the dialog. */
+static void on_folder_header_pressed(GtkGestureClick *gesture, int n_press,
+                                     double x, double y, gpointer data)
+{
+    (void)gesture;
+    (void)n_press;
+    (void)x;
+    (void)y;
+
+    toggle_folder(g_object_get_data(G_OBJECT(data), "target"));
+}
+
+static GtkWidget *create_folder_row(const char *folder, guint count,
+                                    gboolean collapsed)
+{
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+
+    GtkWidget *toggle = create_row_button(
+        collapsed ? "pan-end-symbolic" : "pan-down-symbolic",
+        collapsed ? "Expand" : "Collapse", folder,
+        G_CALLBACK(on_folder_toggle_clicked));
+    gtk_box_append(GTK_BOX(content), toggle);
+
+    /* The part of the header that folds the folder when clicked. The buttons
+     * sit outside it, so pressing one cannot reach this gesture. */
+    GtkWidget *clickable = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(clickable, TRUE);
+    g_object_set_data_full(G_OBJECT(clickable), "target", g_strdup(folder),
+                           g_free);
+    gtk_box_append(GTK_BOX(content), clickable);
+
+    GtkWidget *icon = gtk_image_new_from_icon_name("folder-symbolic");
+    gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(clickable), icon);
+
+    GtkWidget *name = gtk_label_new(folder);
+    gtk_label_set_xalign(GTK_LABEL(name), 0.0);
+    gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(name, "folder-name");
+    gtk_box_append(GTK_BOX(clickable), name);
+
+    /* Expands, so it sits next to the name and fills the rest of the header.
+     * It is the only thing that says how much a collapsed folder is hiding. */
+    char *text = g_strdup_printf("%u save%s", count, count == 1 ? "" : "s");
+    GtkWidget *counter = gtk_label_new(text);
+    g_free(text);
+    gtk_widget_set_hexpand(counter, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(counter), 0.0);
+    gtk_widget_add_css_class(counter, "folder-count");
+    gtk_box_append(GTK_BOX(clickable), counter);
+
+    GtkGesture *click = gtk_gesture_click_new();
+    g_signal_connect(click, "pressed", G_CALLBACK(on_folder_header_pressed),
+                     clickable);
+    gtk_widget_add_controller(clickable, GTK_EVENT_CONTROLLER(click));
+
+    gtk_box_append(GTK_BOX(content),
+                   create_row_button("document-edit-symbolic", "Rename folder",
+                                     folder,
+                                     G_CALLBACK(on_folder_rename_clicked)));
+    gtk_box_append(GTK_BOX(content),
+                   create_row_button("user-trash-symbolic", "Delete folder",
+                                     folder,
+                                     G_CALLBACK(on_folder_delete_clicked)));
+
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_widget_add_css_class(row, "folder-row");
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), content);
+    /* A folder is not something to Load or Delete with the action bar, so it
+     * never takes the selection. */
+    gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+
+    add_drop_target(row, folder);
 
     return row;
 }
@@ -189,27 +486,54 @@ static void update_button_state(void)
     gboolean is_main = has_selection &&
                        g_strcmp0(slot, config_main_slot()) == 0;
 
-    gtk_widget_set_sensitive(load_button, has_selection && !loading);
+    /* Loading while the game is running is pointless and looks like data loss:
+     * Elden Ring writes its own save back out when it exits, so the restored
+     * files are silently replaced minutes later. */
+    gtk_widget_set_sensitive(load_button,
+                             has_selection && !loading && !game_running);
+    gtk_widget_set_tooltip_text(load_button,
+                                game_running
+                                    ? "Close Elden Ring first: it overwrites "
+                                      "its save files when it exits, which "
+                                      "would undo the load."
+                                    : NULL);
+
     gtk_widget_set_sensitive(delete_button, has_selection && !is_main && !loading);
     /* New Save reads the game save folder a running load is writing to. */
     gtk_widget_set_sensitive(new_button, !loading);
     gtk_widget_set_sensitive(main_button, !loading);
+    /* Nothing to do with the game save, but a rebuilt list mid-load would move
+     * the rows under the pointer. */
+    gtk_widget_set_sensitive(new_folder_button, !loading);
+}
+
+/* Polled rather than watched: there is no cheap way to be told that a process
+ * started, and arriving a second or two late still beats the player to the
+ * Load button. */
+static gboolean poll_game_running(gpointer data)
+{
+    (void)data;
+
+    gboolean running = game_is_running();
+    if (running != game_running) {
+        game_running = running;
+        gtk_widget_set_visible(game_warning, running);
+        update_button_state();
+    }
+
+    return G_SOURCE_CONTINUE;
 }
 
 /*
 ** sorting
 */
 
-typedef struct {
-    char *dir;
-    char *label;
-} Slot;
-
 static void free_slot(gpointer data)
 {
     Slot *slot = data;
     g_free(slot->dir);
     g_free(slot->label);
+    g_free(slot->folder);
     g_free(slot);
 }
 
@@ -239,6 +563,16 @@ static int compare_slots(gconstpointer a, gconstpointer b)
     } else {
         result = g_strcmp0(x->dir, y->dir);
     }
+
+    return config_sort_desc() ? -result : result;
+}
+
+/* Folders have no date of their own, so they always order by name. The
+ * direction still follows the sort bar, so one toggle reverses the whole list
+ * rather than half of it. */
+static int compare_folders(gconstpointer a, gconstpointer b)
+{
+    int result = compare_labels(*(const char **)a, *(const char **)b);
 
     return config_sort_desc() ? -result : result;
 }
@@ -310,30 +644,76 @@ static void refresh_list(void)
         Slot *slot = g_new0(Slot, 1);
         slot->dir = g_strdup(dirs[i]);
         slot->label = config_slot_label(dirs[i]);
+        slot->folder = saves_slot_folder(dirs[i]);
         g_ptr_array_add(slots, slot);
     }
     g_strfreev(dirs);
 
     g_ptr_array_sort(slots, compare_slots);
 
-    /* The main save is pinned to the top, whatever the sort order. */
     const char *main_slot = config_main_slot();
-    for (guint pass = 0; pass < 2; pass++) {
-        for (guint i = 0; i < slots->len; i++) {
-            Slot *slot = slots->pdata[i];
-            gboolean is_main = g_strcmp0(slot->dir, main_slot) == 0;
-            if (is_main == (pass == 0))
-                gtk_list_box_append(list,
-                                    create_row(slot->dir, slot->label, is_main));
-        }
+    guint shown = 0;
+
+    /* The main save is pinned to the very top, above the folders, whatever the
+     * sort order and whichever folder it is actually in. */
+    for (guint i = 0; i < slots->len; i++) {
+        Slot *slot = slots->pdata[i];
+        if (g_strcmp0(slot->dir, main_slot) != 0)
+            continue;
+
+        gtk_list_box_append(list, create_row(slot, TRUE, FALSE));
+        shown++;
     }
 
-    guint shown = slots->len;
+    /* Folders next, each followed by the saves it holds; then the saves that
+     * are in no folder at all. */
+    char **folders = saves_folders();
+    guint n_folders = g_strv_length(folders);
+    qsort(folders, n_folders, sizeof(char *), compare_folders);
+
+    for (guint f = 0; f < n_folders; f++) {
+        gboolean collapsed = config_folder_collapsed(folders[f]);
+
+        gtk_list_box_append(list,
+                            create_folder_row(folders[f],
+                                              saves_folder_count(folders[f]),
+                                              collapsed));
+        if (collapsed)
+            continue;
+
+        for (guint i = 0; i < slots->len; i++) {
+            Slot *slot = slots->pdata[i];
+            if (g_strcmp0(slot->folder, folders[f]) != 0)
+                continue;
+            if (g_strcmp0(slot->dir, main_slot) == 0)
+                continue; /* already shown at the top */
+
+            gtk_list_box_append(list, create_row(slot, FALSE, TRUE));
+            shown++;
+        }
+    }
+    g_strfreev(folders);
+
+    for (guint i = 0; i < slots->len; i++) {
+        Slot *slot = slots->pdata[i];
+        if (slot->folder != NULL)
+            continue;
+        if (g_strcmp0(slot->dir, main_slot) == 0)
+            continue;
+
+        gtk_list_box_append(list, create_row(slot, FALSE, FALSE));
+        shown++;
+    }
+
     g_ptr_array_unref(slots);
 
     if (shown == 0)
-        append_placeholder("No saves yet. Click \"New Save\" to snapshot your "
-                           "current game save.");
+        append_placeholder(n_folders > 0
+                               ? "No saves yet. Click \"New Save\" to snapshot "
+                                 "your current game save, then drag it into a "
+                                 "folder."
+                               : "No saves yet. Click \"New Save\" to snapshot "
+                                 "your current game save.");
 
     update_button_state();
 }
@@ -389,8 +769,8 @@ static void on_name_cancel(GtkWidget *source, gpointer data)
     gtk_window_destroy(((NameDialog *)data)->dialog);
 }
 
-static void show_name_dialog(const char *title, const char *confirm_label,
-                             const char *initial,
+static void show_name_dialog(const char *title, const char *prompt,
+                             const char *confirm_label, const char *initial,
                              void (*confirm)(const char *name, const char *slot),
                              const char *slot)
 {
@@ -413,7 +793,7 @@ static void show_name_dialog(const char *title, const char *confirm_label,
     gtk_widget_set_margin_end(box, 18);
     gtk_window_set_child(GTK_WINDOW(dialog), box);
 
-    GtkWidget *label = gtk_label_new("Name for this save:");
+    GtkWidget *label = gtk_label_new(prompt);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     gtk_box_append(GTK_BOX(box), label);
 
@@ -475,17 +855,20 @@ static void on_new_save_clicked(GtkWidget *source, gpointer data)
         return;
     }
 
-    show_name_dialog("New Save", "Create", NULL, create_named_save, NULL);
+    /* New saves land at the root; they are dragged into a folder afterwards. */
+    show_name_dialog("New Save", "Name for this save:", "Create", NULL,
+                     create_named_save, NULL);
 }
 
 static void on_rename_clicked(GtkWidget *source, gpointer data)
 {
     (void)data;
 
-    const char *slot = g_object_get_data(G_OBJECT(source), "slot-dir");
+    const char *slot = button_target(source);
     char *label = config_slot_label(slot);
 
-    show_name_dialog("Rename Save", "Rename", label, rename_slot, slot);
+    show_name_dialog("Rename Save", "Name for this save:", "Rename", label,
+                     rename_slot, slot);
 
     g_free(label);
 }
@@ -494,8 +877,129 @@ static void on_set_main_clicked(GtkWidget *source, gpointer data)
 {
     (void)data;
 
-    config_set_main_slot(g_object_get_data(G_OBJECT(source), "slot-dir"));
+    config_set_main_slot(button_target(source));
     commit_config();
+}
+
+/*
+** folders
+*/
+
+static void create_folder(const char *name, const char *unused)
+{
+    (void)unused;
+
+    GError *error = NULL;
+    if (!saves_folder_create(name, &error)) {
+        show_error("Could not create the folder.", error);
+        g_clear_error(&error);
+    }
+
+    refresh_list();
+}
+
+static void rename_folder(const char *name, const char *folder)
+{
+    GError *error = NULL;
+    if (!saves_folder_rename(folder, name, &error)) {
+        show_error("Could not rename the folder.", error);
+        g_clear_error(&error);
+        return;
+    }
+
+    /* The collapsed flag is keyed by the folder name, so it has to follow the
+     * rename or the folder springs open. */
+    if (config_folder_collapsed(folder)) {
+        config_forget_folder(folder);
+        config_set_folder_collapsed(name, TRUE);
+    }
+
+    commit_config();
+}
+
+static void on_new_folder_clicked(GtkWidget *source, gpointer data)
+{
+    (void)source;
+    (void)data;
+
+    show_name_dialog("New Folder", "Name for this folder:", "Create", NULL,
+                     create_folder, NULL);
+}
+
+static void on_folder_rename_clicked(GtkWidget *source, gpointer data)
+{
+    (void)data;
+
+    const char *folder = button_target(source);
+    show_name_dialog("Rename Folder", "Name for this folder:", "Rename", folder,
+                     rename_folder, folder);
+}
+
+/*
+** Deleting a folder: what happens to the saves inside is the question, so it is
+** the one the dialog asks.
+*/
+typedef struct {
+    char *folder;
+    gboolean has_saves;
+} FolderDelete;
+
+static void on_folder_delete_response(GObject *source, GAsyncResult *result,
+                                      gpointer data)
+{
+    FolderDelete *fd = data;
+    int choice = ask_choice(source, result);
+
+    /* An empty folder offers one choice, Delete. A folder with saves in it
+     * offers Keep Saves then Delete Saves, in that order. */
+    gboolean keep = fd->has_saves && choice == 1;
+
+    if (choice >= 1) {
+        GError *error = NULL;
+        if (saves_folder_delete(fd->folder, keep, &error)) {
+            config_forget_folder(fd->folder);
+            commit_config();
+        } else {
+            show_error("Could not delete the folder.", error);
+            g_clear_error(&error);
+            refresh_list();
+        }
+    }
+
+    g_free(fd->folder);
+    g_free(fd);
+}
+
+static void on_folder_delete_clicked(GtkWidget *source, gpointer data)
+{
+    (void)data;
+
+    const char *folder = button_target(source);
+    guint count = saves_folder_count(folder);
+
+    FolderDelete *fd = g_new0(FolderDelete, 1);
+    fd->folder = g_strdup(folder);
+    fd->has_saves = count > 0;
+
+    char *message = g_strdup_printf("Delete the folder \"%s\"?", folder);
+
+    if (count == 0) {
+        const char *choices[] = { "Delete", NULL };
+        ask(message, "It is empty, so nothing else is removed with it.",
+            choices, on_folder_delete_response, fd);
+    } else {
+        const char *choices[] = { "Keep Saves", "Delete Saves", NULL };
+        char *detail = g_strdup_printf(
+            "It holds %u save%s. Keeping them moves them out of the folder and "
+            "leaves them in the list; deleting them removes their files "
+            "permanently.", count, count == 1 ? "" : "s");
+
+        ask(message, detail, choices, on_folder_delete_response, fd);
+
+        g_free(detail);
+    }
+
+    g_free(message);
 }
 
 /*
@@ -1169,7 +1673,32 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_list_box_set_activate_on_single_click(list, FALSE);
     g_signal_connect(list_widget, "row-activated", G_CALLBACK(on_row_activated), NULL);
     g_signal_connect(list_widget, "row-selected", G_CALLBACK(on_selection_changed), NULL);
+    /* Catches what the rows do not: a drop on the empty space below the list
+     * takes the save out of its folder. */
+    add_drop_target(list_widget, NULL);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), list_widget);
+
+    /* Its own row rather than a slot in the action bar: appearing and
+     * disappearing there would resize the window every time the game starts or
+     * stops. */
+    game_warning = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(game_warning, "game-warning");
+    gtk_widget_set_visible(game_warning, FALSE);
+    gtk_widget_set_tooltip_text(game_warning,
+                                "Elden Ring writes its save files when it "
+                                "exits, so a load done now would be undone, "
+                                "and a snapshot taken now may not hold your "
+                                "latest progress.");
+    gtk_box_append(GTK_BOX(game_warning),
+                   gtk_image_new_from_icon_name("dialog-warning-symbolic"));
+
+    GtkWidget *game_label =
+        gtk_label_new("Elden Ring is running — close it before loading a save.");
+    gtk_label_set_xalign(GTK_LABEL(game_label), 0.0);
+    gtk_label_set_ellipsize(GTK_LABEL(game_label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(game_label, TRUE);
+    gtk_box_append(GTK_BOX(game_warning), game_label);
+    gtk_box_append(GTK_BOX(box), game_warning);
 
     GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_margin_top(actions, 12);
@@ -1178,15 +1707,27 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_margin_end(actions, 12);
     gtk_box_append(GTK_BOX(box), actions);
 
-    new_button = gtk_button_new_with_label("New Save");
-    g_signal_connect(new_button, "clicked", G_CALLBACK(on_new_save_clicked), NULL);
+    /* Left of the spacer: everything that reads the game's own save files.
+     * Right of it: everything that acts on the row you picked. */
+    new_button = create_action_button("list-add-symbolic", "New Save",
+                                      "Snapshot the game's current save into a "
+                                      "new, named save",
+                                      G_CALLBACK(on_new_save_clicked));
     gtk_box_append(GTK_BOX(actions), new_button);
 
-    main_button = gtk_button_new_with_label("Save to Main");
-    gtk_widget_set_tooltip_text(main_button,
-                                "Snapshot the current game save into the main "
-                                "save, replacing what is in it");
-    g_signal_connect(main_button, "clicked", G_CALLBACK(on_main_save_clicked), NULL);
+    new_folder_button = create_action_button(
+        "folder-new-symbolic", "New Folder",
+        "Create a folder, then drag saves into it",
+        G_CALLBACK(on_new_folder_clicked));
+    gtk_box_append(GTK_BOX(actions), new_folder_button);
+
+    /* Not "promote the selected save": it takes what the game has right now and
+     * writes it into the main save. The label has to say whose save moves. */
+    main_button = create_action_button(
+        "document-save-symbolic", "Update Main",
+        "Snapshot the game's current save into the main save, replacing what "
+        "is in it. It does not use the row you selected.",
+        G_CALLBACK(on_main_save_clicked));
     gtk_box_append(GTK_BOX(actions), main_button);
 
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -1197,13 +1738,18 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_visible(load_spinner, FALSE);
     gtk_box_append(GTK_BOX(actions), load_spinner);
 
-    load_button = gtk_button_new_with_label("Load");
-    g_signal_connect(load_button, "clicked", G_CALLBACK(on_load_clicked), NULL);
+    load_button = create_action_button("document-revert-symbolic", "Load",
+                                       NULL, G_CALLBACK(on_load_clicked));
     gtk_box_append(GTK_BOX(actions), load_button);
 
-    delete_button = gtk_button_new_with_label("Delete");
-    g_signal_connect(delete_button, "clicked", G_CALLBACK(on_delete_clicked), NULL);
+    delete_button = create_action_button("user-trash-symbolic", "Delete", NULL,
+                                         G_CALLBACK(on_delete_clicked));
     gtk_box_append(GTK_BOX(actions), delete_button);
+
+    /* Checked once up front so a game already running greys Load out before the
+     * window is even shown. */
+    poll_game_running(NULL);
+    g_timeout_add_seconds(GAME_POLL_SECONDS, poll_game_running, NULL);
 
     refresh_list();
     gtk_window_present(window);

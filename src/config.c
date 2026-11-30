@@ -12,6 +12,10 @@
 #define KEY_MAIN_SLOT "main_slot"
 #define KEY_SORT_BY   "sort_by"
 #define KEY_SORT_DESC "sort_desc"
+/* A string list rather than one key per folder: folder names are typed by the
+ * user, and GKeyFile keys cannot hold '=' or '[' and lose their surrounding
+ * whitespace. As list values they are escaped on the way out. */
+#define KEY_COLLAPSED "collapsed_folders"
 
 #define SORT_BY_DATE "date"
 #define SORT_BY_NAME "name"
@@ -244,6 +248,67 @@ void config_remove_slot(const char *dir)
 gboolean config_has_slot(const char *dir)
 {
     return g_key_file_has_key(keyfile, GROUP_SAVES, dir, NULL);
+}
+
+char **config_collapsed_folders(void)
+{
+    char **folders = g_key_file_get_string_list(keyfile, GROUP_GENERAL,
+                                                KEY_COLLAPSED, NULL, NULL);
+    return folders != NULL ? folders : g_new0(char *, 1);
+}
+
+gboolean config_folder_collapsed(const char *folder)
+{
+    if (folder == NULL)
+        return FALSE;
+
+    char **stored = config_collapsed_folders();
+    gboolean found = g_strv_contains((const char *const *)stored, folder);
+    g_strfreev(stored);
+
+    return found;
+}
+
+/* Rewrites the list from the stored one, keeping every name but folder. */
+static void write_collapsed_without(const char *folder, gboolean then_add)
+{
+    char **stored = config_collapsed_folders();
+    GPtrArray *names = g_ptr_array_new();
+
+    for (int i = 0; stored[i] != NULL; i++) {
+        if (g_strcmp0(stored[i], folder) != 0)
+            g_ptr_array_add(names, stored[i]);
+    }
+    if (then_add)
+        g_ptr_array_add(names, (char *)folder);
+
+    if (names->len == 0)
+        g_key_file_remove_key(keyfile, GROUP_GENERAL, KEY_COLLAPSED, NULL);
+    else
+        g_key_file_set_string_list(keyfile, GROUP_GENERAL, KEY_COLLAPSED,
+                                   (const char * const *)names->pdata,
+                                   names->len);
+
+    g_ptr_array_unref(names);
+    g_strfreev(stored);
+}
+
+/* Only collapsed folders are recorded, so expanding one removes its entry
+ * rather than storing a false: a folder nobody has touched reads as expanded. */
+void config_set_folder_collapsed(const char *folder, gboolean collapsed)
+{
+    if (folder == NULL || *folder == '\0')
+        return;
+
+    write_collapsed_without(folder, collapsed);
+}
+
+void config_forget_folder(const char *folder)
+{
+    if (folder == NULL)
+        return;
+
+    write_collapsed_without(folder, FALSE);
 }
 
 const char *config_main_slot(void)  { return main_slot; }
