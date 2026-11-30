@@ -44,7 +44,20 @@ char **config_slot_dirs(void);
 char *config_slot_label(const char *dir);
 
 void config_add_slot(const char *dir, const char *label);
+/* Also clears the main slot when dir is the one recorded. */
 void config_remove_slot(const char *dir);
 gboolean config_has_slot(const char *dir);
+
+/* Slot pinned as the main save, or NULL. config_set_main_slot(NULL) clears it.
+ * The slot is an ordinary one otherwise: it is listed, loaded and deleted like
+ * any other. */
+const char *config_main_slot(void);
+void config_set_main_slot(const char *dir);
+
+/* List order. "date" (the default) or "name". */
+const char *config_sort_by(void);
+void config_set_sort_by(const char *key);
+gboolean config_sort_desc(void);
+void config_set_sort_desc(gboolean desc);
 
 #endif /* CONFIG_H */

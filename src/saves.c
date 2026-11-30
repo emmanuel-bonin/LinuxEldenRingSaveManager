@@ -102,7 +102,10 @@ static char *generate_slot_dir_name(void)
     return name;
 }
 
-gboolean saves_create(const char *display_name, GError **error)
+/* Shared by saves_create and saves_create_main. On success *out_slot, when
+ * given, holds the generated slot name; the caller frees it. */
+static gboolean create_slot(const char *display_name, char **out_slot,
+                            GError **error)
 {
     char *slot = generate_slot_dir_name();
     char *slot_dir = g_build_filename(config_saves_dir(), slot, NULL);
@@ -124,8 +127,44 @@ gboolean saves_create(const char *display_name, GError **error)
     ok = config_commit(error);
 
 out:
+    if (ok && out_slot != NULL)
+        *out_slot = g_strdup(slot);
     g_free(slot_dir);
     g_free(slot);
+    return ok;
+}
+
+gboolean saves_create(const char *display_name, GError **error)
+{
+    return create_slot(display_name, NULL, error);
+}
+
+gboolean saves_create_main(const char *display_name, GError **error)
+{
+    char *slot = NULL;
+    if (!create_slot(display_name, &slot, error))
+        return FALSE;
+
+    config_set_main_slot(slot);
+    g_free(slot);
+
+    return config_commit(error);
+}
+
+gboolean saves_overwrite(const char *dir, GError **error)
+{
+    char *slot_dir = g_build_filename(config_saves_dir(), dir, NULL);
+    gboolean ok;
+
+    if (!g_file_test(slot_dir, G_FILE_TEST_IS_DIR)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                    "%s does not exist", slot_dir);
+        ok = FALSE;
+    } else {
+        ok = copy_save_pair(config_game_save_dir(), slot_dir, error);
+    }
+
+    g_free(slot_dir);
     return ok;
 }
 
@@ -157,6 +196,14 @@ gboolean saves_backup_exists(void)
 
 gboolean saves_delete(const char *dir, GError **error)
 {
+    /* Refused here and not only in the UI, so no caller can lose the save the
+     * player marked as the one to keep. */
+    if (g_strcmp0(dir, config_main_slot()) == 0) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                    "%s is the main save and cannot be deleted", dir);
+        return FALSE;
+    }
+
     char *slot_dir = g_build_filename(config_saves_dir(), dir, NULL);
     gboolean ok = remove_slot_dir(slot_dir, error);
     g_free(slot_dir);

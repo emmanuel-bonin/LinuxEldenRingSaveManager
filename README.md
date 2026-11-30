@@ -84,12 +84,44 @@ pointing you back at **Settings → Configure…**.
 ## Using it
 
 - **New Save** — asks for a name, then snapshots the current game save.
+- **Save to Main** — snapshots the current game save straight into the main
+  save, replacing what was in it. The first click creates it.
 - **Load** — select a row and click Load, or double-click the row.
 - **Delete** — select a row and click Delete. Removes the files permanently.
+  Disabled for the main save.
 - **Ctrl+Q** — quit. Also under File → Quit.
 
-Single click selects a row; double click loads it. Delete asks for confirmation
-first. Load does not.
+Each row carries two small buttons: a pencil to rename the save, and an outline
+star to make it the main save.
+
+Single click selects a row; double click loads it. Delete and Save to Main ask
+for confirmation first. Load does not.
+
+### The main save
+
+One save can be marked as **main** — the run you keep coming back to, as
+opposed to the checkpoints you keep around. It shows a filled star and is pinned
+to the top of the list whatever the sort order, and **Save to Main** overwrites
+it in one click instead of asking for a name.
+
+**It cannot be deleted.** Delete stays greyed out while it is selected, and the
+refusal is in the file-handling code too, so nothing can remove it by accident.
+To get rid of it, star another save first — the pin moves, and the former main
+save becomes deletable like any other.
+
+Apart from that it is an ordinary save: listed, loaded and renamed like the
+rest. With nothing marked yet, **Save to Main** creates a save called *Main
+save* and marks it; the pencil renames it.
+
+It is not the same thing as the one-off **backup** taken at first launch, which
+the manager never writes to again.
+
+### Sorting
+
+**Sort by: Name / Date** above the list. Clicking the active key flips the
+direction (▲ ascending, ▼ descending); clicking the other one switches key. The
+choice is remembered between runs. Date order is the order the saves were taken
+in. The main save stays on top in every order.
 
 > ⚠️ **Load applies immediately, with no confirmation. It overwrites your live
 > Elden Ring save and cannot be undone.** A double-click on a row is enough.
@@ -121,6 +153,9 @@ closed:
 [general]
 game_save_dir=/home/you/.local/share/Steam/steamapps/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing/76561198000000000
 data_dir=/home/you/.elden-ring-save-manager
+main_slot=save_20261114_181500
+sort_by=date
+sort_desc=false
 
 [saves]
 save_20261114_140233=Before Radahn
@@ -130,13 +165,20 @@ save_20261114_181500=NG+ start
 Each key under `[saves]` is a snapshot directory name; the value is the name
 shown in the list.
 
+`main_slot` is the snapshot marked as main, and is absent when there is none.
+`sort_by` is `date` or `name` — anything else falls back to `date` — and
+`sort_desc` reverses the order.
+
 ## How it works
 
 - A snapshot copies every `*.sl2` and `*.sl2.bak` file out of the game folder
   into a new timestamped directory. Loading copies them back, overwriting.
 - Slot directories are named `save_YYYYmmdd_HHMMSS`, with a `_1`, `_2`… suffix
   if that second already has a snapshot. The display name you type lives in
-  `config.ini`, not in the directory name, so renaming is a config edit.
+  `config.ini`, not in the directory name, so a rename only edits the config and
+  never touches the save files.
+- **Save to Main** reuses the main save's existing directory, so the timestamp
+  it shows stays the one it was first taken at, and its name is left alone.
 - A snapshot that fails mid-copy is cleaned up rather than left half-written.
 - Snapshotting a folder with no `.sl2` files is reported as an error instead of
   creating an empty slot.
@@ -161,7 +203,6 @@ opacity-based, so it stays readable in both light and dark themes.
 
 ## Limitations
 
-- No renaming from the UI — edit `config.ini` instead.
 - No backup of the live save before a Load.
 - The list does not watch the filesystem; changes made outside the app show up
   the next time the list refreshes.

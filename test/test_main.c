@@ -56,6 +56,84 @@ static void test_format_timestamp_requires_separator(void)
     assert_timestamp("save_20261114140233", NULL);
 }
 
+/*
+** sort order
+**
+** compare_slots reads the order from the config, which here is only touched
+** through its setters: no config file and no sandbox are involved.
+*/
+
+static int compare(const char *dir_a, const char *label_a,
+                   const char *dir_b, const char *label_b)
+{
+    Slot a = { (char *)dir_a, (char *)label_a };
+    Slot b = { (char *)dir_b, (char *)label_b };
+    const Slot *pa = &a;
+    const Slot *pb = &b;
+
+    return compare_slots(&pa, &pb);
+}
+
+static void set_order(const char *key, gboolean desc)
+{
+    config_set_sort_by(key);
+    config_set_sort_desc(desc);
+}
+
+/* Slot names are timestamps, so comparing them is the date order. */
+static void test_sort_by_date(void)
+{
+    set_order("date", FALSE);
+    g_assert_cmpint(compare("save_20250101_000000", "z",
+                            "save_20261114_140233", "a"), <, 0);
+
+    set_order("date", TRUE);
+    g_assert_cmpint(compare("save_20250101_000000", "z",
+                            "save_20261114_140233", "a"), >, 0);
+}
+
+static void test_sort_by_name(void)
+{
+    set_order("name", FALSE);
+    g_assert_cmpint(compare("save_20261114_140233", "Altus",
+                            "save_20250101_000000", "Caelid"), <, 0);
+
+    set_order("name", TRUE);
+    g_assert_cmpint(compare("save_20261114_140233", "Altus",
+                            "save_20250101_000000", "Caelid"), >, 0);
+}
+
+/* Names are typed by hand, so "ng+" and "NG+" must sort together rather than
+ * splitting into two blocks by case. */
+static void test_sort_by_name_ignores_case(void)
+{
+    set_order("name", FALSE);
+    g_assert_cmpint(compare("save_a", "altus", "save_b", "Caelid"), <, 0);
+    g_assert_cmpint(compare("save_a", "ALTUS", "save_b", "caelid"), <, 0);
+}
+
+/* Names are not unique. Without the tie-break on the directory, two saves
+ * sharing a name would have no defined order and the list would reshuffle
+ * between refreshes. */
+static void test_sort_by_name_breaks_ties_on_dir(void)
+{
+    set_order("name", FALSE);
+    g_assert_cmpint(compare("save_20250101_000000", "Same",
+                            "save_20261114_140233", "Same"), <, 0);
+
+    set_order("name", TRUE);
+    g_assert_cmpint(compare("save_20250101_000000", "Same",
+                            "save_20261114_140233", "Same"), >, 0);
+}
+
+/* A missing label must not take the comparator down: config_slot_label returns
+ * NULL for a slot that is not registered. */
+static void test_sort_by_name_handles_missing_label(void)
+{
+    set_order("name", FALSE);
+    g_assert_cmpint(compare("save_a", NULL, "save_b", "Altus"), <, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -67,6 +145,13 @@ int main(int argc, char **argv)
                     test_format_timestamp_rejects_other_names);
     g_test_add_func("/main/timestamp/separator",
                     test_format_timestamp_requires_separator);
+
+    g_test_add_func("/main/sort/date", test_sort_by_date);
+    g_test_add_func("/main/sort/name", test_sort_by_name);
+    g_test_add_func("/main/sort/name-case", test_sort_by_name_ignores_case);
+    g_test_add_func("/main/sort/name-tie", test_sort_by_name_breaks_ties_on_dir);
+    g_test_add_func("/main/sort/name-missing-label",
+                    test_sort_by_name_handles_missing_label);
 
     return g_test_run();
 }

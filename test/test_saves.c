@@ -272,6 +272,121 @@ static void test_create_with_unwritable_saves_dir_fails(Fix *fx, gconstpointer d
     g_free(blocked);
 }
 
+/* ---- main save ---------------------------------------------------------- */
+
+static void test_create_main_pins_the_new_slot(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "live");
+
+    GError *error = NULL;
+    g_assert_true(saves_create_main("Main save", &error));
+    g_assert_no_error(error);
+
+    char *slot = only_slot();
+    g_assert_cmpstr(config_main_slot(), ==, slot);
+
+    /* Pinned on disk too: the UI reads it back on the next launch. */
+    gboolean first_run = TRUE;
+    g_assert_true(config_init(&first_run, NULL));
+    g_assert_cmpstr(config_main_slot(), ==, slot);
+
+    g_free(slot);
+}
+
+/* Overwriting reuses the slot directory, so the timestamp the UI shows stays
+ * the one the save was first taken at. */
+static void test_overwrite_replaces_files_in_place(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "old");
+    g_assert_true(saves_create("Main save", NULL));
+    char *slot = only_slot();
+
+    put_live_save(fx, "new");
+    GError *error = NULL;
+    g_assert_true(saves_overwrite(slot, &error));
+    g_assert_no_error(error);
+
+    /* Still one slot, same name, new contents. */
+    char *again = only_slot();
+    g_assert_cmpstr(again, ==, slot);
+
+    char *slot_dir = g_build_filename(config_saves_dir(), slot, NULL);
+    assert_file_contents(slot_dir, SL2, "new");
+    assert_file_contents(slot_dir, BAK, "new");
+
+    g_free(slot_dir);
+    g_free(again);
+    g_free(slot);
+}
+
+/* The label is the user's, not the manager's: an overwrite must not reset it. */
+static void test_overwrite_keeps_the_label(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "old");
+    g_assert_true(saves_create("My run", NULL));
+    char *slot = only_slot();
+
+    put_live_save(fx, "new");
+    g_assert_true(saves_overwrite(slot, NULL));
+
+    char *label = config_slot_label(slot);
+    g_assert_cmpstr(label, ==, "My run");
+
+    g_free(label);
+    g_free(slot);
+}
+
+static void test_overwrite_missing_slot_fails(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "live");
+
+    GError *error = NULL;
+    g_assert_false(saves_overwrite("save_20261114_140233", &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_clear_error(&error);
+
+    /* Nothing was created to stand in for it. */
+    char **dirs = config_slot_dirs();
+    g_assert_null(dirs[0]);
+    g_strfreev(dirs);
+}
+
+/* With no live save to copy, the slot must keep what it already holds. */
+static void test_overwrite_without_live_save_fails(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "old");
+    g_assert_true(saves_create("Main save", NULL));
+    char *slot = only_slot();
+
+    char *live = g_build_filename(fx->game_dir, SL2, NULL);
+    char *live_bak = g_build_filename(fx->game_dir, BAK, NULL);
+    g_assert_cmpint(g_unlink(live), ==, 0);
+    g_assert_cmpint(g_unlink(live_bak), ==, 0);
+
+    GError *error = NULL;
+    g_assert_false(saves_overwrite(slot, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_clear_error(&error);
+
+    char *slot_dir = g_build_filename(config_saves_dir(), slot, NULL);
+    assert_file_contents(slot_dir, SL2, "old");
+
+    g_free(slot_dir);
+    g_free(live_bak);
+    g_free(live);
+    g_free(slot);
+}
+
 /* ---- load --------------------------------------------------------------- */
 
 static void test_load_overwrites_live_save(Fix *fx, gconstpointer d)
@@ -399,6 +514,75 @@ static void test_backup_exists_ignores_bak_only(Fix *fx, gconstpointer d)
 }
 
 /* ---- delete ------------------------------------------------------------- */
+
+/* The main save is the one the player marked as worth keeping, so losing it to
+ * a stray Delete is the one outcome the manager must make impossible. */
+static void test_delete_refuses_the_main_save(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "live");
+    g_assert_true(saves_create_main("Main save", NULL));
+    char *slot = only_slot();
+
+    GError *error = NULL;
+    g_assert_false(saves_delete(slot, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+    g_clear_error(&error);
+
+    /* Files, registration and the pin all survive. */
+    char *slot_dir = g_build_filename(config_saves_dir(), slot, NULL);
+    assert_file_contents(slot_dir, SL2, "live");
+    g_assert_true(config_has_slot(slot));
+    g_assert_cmpstr(config_main_slot(), ==, slot);
+
+    g_free(slot_dir);
+    g_free(slot);
+}
+
+/* The refusal is not over-broad: the other saves stay deletable. */
+static void test_delete_allows_other_saves_while_main_is_set(Fix *fx,
+                                                             gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "live");
+    g_assert_true(saves_create_main("Main save", NULL));
+    char *main_slot = g_strdup(config_main_slot());
+
+    g_assert_true(saves_create("Before Radahn", NULL));
+
+    char **dirs = config_slot_dirs();
+    const char *other = g_strcmp0(dirs[0], main_slot) == 0 ? dirs[1] : dirs[0];
+
+    GError *error = NULL;
+    g_assert_true(saves_delete(other, &error));
+    g_assert_no_error(error);
+
+    g_assert_true(config_has_slot(main_slot));
+    g_assert_cmpstr(config_main_slot(), ==, main_slot);
+
+    g_strfreev(dirs);
+    g_free(main_slot);
+}
+
+/* Unpinning is the way out: once the pin has moved, the former main save is an
+ * ordinary save again. */
+static void test_delete_allows_a_former_main_save(Fix *fx, gconstpointer d)
+{
+    (void)d;
+
+    put_live_save(fx, "live");
+    g_assert_true(saves_create_main("Main save", NULL));
+    char *slot = only_slot();
+
+    config_set_main_slot(NULL);
+
+    g_assert_true(saves_delete(slot, NULL));
+    g_assert_false(config_has_slot(slot));
+
+    g_free(slot);
+}
 
 static void test_delete_removes_dir_and_entry(Fix *fx, gconstpointer d)
 {
@@ -686,6 +870,13 @@ int main(int argc, char **argv)
     ADD("/saves/create/blocked-saves-dir",
         test_create_with_unwritable_saves_dir_fails);
 
+    ADD("/saves/main/create-pins", test_create_main_pins_the_new_slot);
+    ADD("/saves/main/overwrite-in-place", test_overwrite_replaces_files_in_place);
+    ADD("/saves/main/overwrite-keeps-label", test_overwrite_keeps_the_label);
+    ADD("/saves/main/overwrite-missing", test_overwrite_missing_slot_fails);
+    ADD("/saves/main/overwrite-no-live-save",
+        test_overwrite_without_live_save_fails);
+
     ADD("/saves/load/overwrites", test_load_overwrites_live_save);
     ADD("/saves/load/keeps-others", test_load_leaves_other_files_alone);
     ADD("/saves/load/missing-slot", test_load_missing_slot_fails);
@@ -696,6 +887,10 @@ int main(int argc, char **argv)
     ADD("/saves/backup/no-saves", test_backup_without_save_files_fails);
     ADD("/saves/backup/exists-bak-only", test_backup_exists_ignores_bak_only);
 
+    ADD("/saves/delete/refuses-main", test_delete_refuses_the_main_save);
+    ADD("/saves/delete/allows-others",
+        test_delete_allows_other_saves_while_main_is_set);
+    ADD("/saves/delete/allows-former-main", test_delete_allows_a_former_main_save);
     ADD("/saves/delete/removes", test_delete_removes_dir_and_entry);
     ADD("/saves/delete/missing-dir", test_delete_missing_dir_keeps_entry);
     ADD("/saves/delete/non-save-files", test_delete_removes_non_save_files_too);

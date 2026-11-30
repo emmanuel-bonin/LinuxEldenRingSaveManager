@@ -9,6 +9,12 @@
 #define GROUP_SAVES   "saves"
 #define KEY_GAME_DIR  "game_save_dir"
 #define KEY_DATA_DIR  "data_dir"
+#define KEY_MAIN_SLOT "main_slot"
+#define KEY_SORT_BY   "sort_by"
+#define KEY_SORT_DESC "sort_desc"
+
+#define SORT_BY_DATE "date"
+#define SORT_BY_NAME "name"
 
 #define APP_DIR_NAME "elden-ring-save-manager"
 
@@ -25,6 +31,9 @@ static char *data_dir;
 static char *saves_dir;
 static char *backup_dir;
 static char *game_dir;
+static char *main_slot;
+static char *sort_by;
+static gboolean sort_desc;
 
 static int cmp_str(gconstpointer a, gconstpointer b)
 {
@@ -50,6 +59,11 @@ gboolean config_init(gboolean *first_run, GError **error)
 
     keyfile = g_key_file_new();
 
+    g_clear_pointer(&main_slot, g_free);
+    g_free(sort_by);
+    sort_by = g_strdup(SORT_BY_DATE);
+    sort_desc = FALSE;
+
     if (!g_file_test(config_path, G_FILE_TEST_EXISTS)) {
         *first_run = TRUE;
         return TRUE;
@@ -74,6 +88,20 @@ gboolean config_init(gboolean *first_run, GError **error)
         set_data_dir_internal(stored_data);
     g_free(stored_data);
 
+    main_slot = g_key_file_get_string(keyfile, GROUP_GENERAL, KEY_MAIN_SLOT, NULL);
+    if (main_slot != NULL && *main_slot == '\0')
+        g_clear_pointer(&main_slot, g_free);
+
+    char *stored_sort = g_key_file_get_string(keyfile, GROUP_GENERAL, KEY_SORT_BY,
+                                              NULL);
+    if (g_strcmp0(stored_sort, SORT_BY_NAME) == 0) {
+        g_free(sort_by);
+        sort_by = g_strdup(SORT_BY_NAME);
+    }
+    g_free(stored_sort);
+
+    sort_desc = g_key_file_get_boolean(keyfile, GROUP_GENERAL, KEY_SORT_DESC, NULL);
+
     /* A config with no usable game path is as good as a first run. */
     if (game_dir == NULL)
         *first_run = TRUE;
@@ -97,6 +125,14 @@ gboolean config_commit(GError **error)
     g_key_file_set_string(keyfile, GROUP_GENERAL, KEY_GAME_DIR,
                           game_dir != NULL ? game_dir : "");
     g_key_file_set_string(keyfile, GROUP_GENERAL, KEY_DATA_DIR, data_dir);
+
+    if (main_slot != NULL)
+        g_key_file_set_string(keyfile, GROUP_GENERAL, KEY_MAIN_SLOT, main_slot);
+    else
+        g_key_file_remove_key(keyfile, GROUP_GENERAL, KEY_MAIN_SLOT, NULL);
+
+    g_key_file_set_string(keyfile, GROUP_GENERAL, KEY_SORT_BY, sort_by);
+    g_key_file_set_boolean(keyfile, GROUP_GENERAL, KEY_SORT_DESC, sort_desc);
 
     return g_key_file_save_to_file(keyfile, config_path, error);
 }
@@ -198,9 +234,36 @@ void config_add_slot(const char *dir, const char *label)
 void config_remove_slot(const char *dir)
 {
     g_key_file_remove_key(keyfile, GROUP_SAVES, dir, NULL);
+
+    /* Done here rather than at the call sites so a deleted slot can never stay
+     * pinned as the main save. */
+    if (g_strcmp0(main_slot, dir) == 0)
+        g_clear_pointer(&main_slot, g_free);
 }
 
 gboolean config_has_slot(const char *dir)
 {
     return g_key_file_has_key(keyfile, GROUP_SAVES, dir, NULL);
+}
+
+const char *config_main_slot(void)  { return main_slot; }
+const char *config_sort_by(void)    { return sort_by; }
+gboolean config_sort_desc(void)     { return sort_desc; }
+
+void config_set_main_slot(const char *dir)
+{
+    g_free(main_slot);
+    main_slot = g_strdup(dir);
+}
+
+void config_set_sort_by(const char *key)
+{
+    g_free(sort_by);
+    sort_by = g_strdup(g_strcmp0(key, SORT_BY_NAME) == 0 ? SORT_BY_NAME
+                                                         : SORT_BY_DATE);
+}
+
+void config_set_sort_desc(gboolean desc)
+{
+    sort_desc = desc;
 }

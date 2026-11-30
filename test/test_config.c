@@ -421,6 +421,121 @@ static void test_slot_label_with_special_characters(gpointer f, gconstpointer d)
     g_free(label);
 }
 
+/* ---- main slot ---------------------------------------------------------- */
+
+static void test_main_slot_defaults_to_none(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    g_assert_null(config_main_slot());
+}
+
+static void test_main_slot_persists(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_game_save_dir("/games/er");
+    config_add_slot("save_20261114_140233", "Main");
+    config_set_main_slot("save_20261114_140233");
+    g_assert_true(config_commit(NULL));
+
+    init_fresh();
+    g_assert_cmpstr(config_main_slot(), ==, "save_20261114_140233");
+}
+
+static void test_main_slot_cleared_persists(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_game_save_dir("/games/er");
+    config_set_main_slot("a");
+    g_assert_true(config_commit(NULL));
+    config_set_main_slot(NULL);
+    g_assert_true(config_commit(NULL));
+
+    init_fresh();
+    g_assert_null(config_main_slot());
+}
+
+/* The UI pins the main slot to the top of the list and never checks whether it
+ * still exists, so removing a slot has to unpin it. */
+static void test_remove_slot_clears_main(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_add_slot("a", "A");
+    config_set_main_slot("a");
+    config_remove_slot("a");
+
+    g_assert_null(config_main_slot());
+}
+
+static void test_remove_other_slot_keeps_main(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_add_slot("a", "A");
+    config_add_slot("b", "B");
+    config_set_main_slot("a");
+    config_remove_slot("b");
+
+    g_assert_cmpstr(config_main_slot(), ==, "a");
+}
+
+/* ---- sort order --------------------------------------------------------- */
+
+static void test_sort_defaults_to_date_ascending(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    g_assert_cmpstr(config_sort_by(), ==, "date");
+    g_assert_false(config_sort_desc());
+}
+
+static void test_sort_persists(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    init_fresh();
+
+    config_set_game_save_dir("/games/er");
+    config_set_sort_by("name");
+    config_set_sort_desc(TRUE);
+    g_assert_true(config_commit(NULL));
+
+    init_fresh();
+    g_assert_cmpstr(config_sort_by(), ==, "name");
+    g_assert_true(config_sort_desc());
+}
+
+/* An unknown key — a hand-edited config, or one from a later version — must
+ * fall back to the default rather than leave the comparator without a key. */
+static void test_sort_rejects_unknown_key(gpointer f, gconstpointer d)
+{
+    (void)f; (void)d;
+
+    config_set_sort_by("sideways");
+    g_assert_cmpstr(config_sort_by(), ==, "date");
+
+    write_config("[general]\n"
+                 "game_save_dir=/games/er\n"
+                 "sort_by=sideways\n");
+    g_assert_false(init_fresh());
+    g_assert_cmpstr(config_sort_by(), ==, "date");
+}
+
 /* ---- game save dir detection ------------------------------------------- */
 
 /* Creates <steam_root>/<ER subpath>/<id>/ in the sandbox and returns it. */
@@ -587,6 +702,16 @@ int main(int argc, char **argv)
     ADD("/config/slots/sorted", test_slot_dirs_sorted);
     ADD("/config/slots/persist", test_slots_persist);
     ADD("/config/slots/special-chars", test_slot_label_with_special_characters);
+
+    ADD("/config/main-slot/default", test_main_slot_defaults_to_none);
+    ADD("/config/main-slot/persist", test_main_slot_persists);
+    ADD("/config/main-slot/cleared", test_main_slot_cleared_persists);
+    ADD("/config/main-slot/remove-clears", test_remove_slot_clears_main);
+    ADD("/config/main-slot/remove-other", test_remove_other_slot_keeps_main);
+
+    ADD("/config/sort/default", test_sort_defaults_to_date_ascending);
+    ADD("/config/sort/persist", test_sort_persists);
+    ADD("/config/sort/unknown-key", test_sort_rejects_unknown_key);
 
     ADD("/config/detect/none", test_detect_none);
     ADD("/config/detect/native", test_detect_native_steam);
